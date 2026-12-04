@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         终极弹窗广告拦截器 (底层冻结+透明层粉碎+AdGuard规则)
 // @namespace    http://tampermonkey.net/
-// @version      0.3.0
-// @description  暴力拦截流氓弹窗、粉碎全屏透明广告层、冻结 window.open，并接入 AdGuard 开放广告过滤规则（元素隐藏 + 广告域名请求/脚本拦截）。仅开启站点生效，内嵌框架(iframe)默认跟随主站开启。
+// @version      0.3.1
+// @description  暴力拦截流氓弹窗、粉碎全屏透明广告层、冻结 window.open，并接入 AdGuard 中英文开放广告过滤规则（元素隐藏 + 广告域名请求/脚本拦截）。仅开启站点生效，内嵌框架(iframe)默认跟随主站开启。
 // @author       Tampermonkey Script Expert
 // @github       https://github.com/hunmeng/tampermonkey_ad
 // @homepageURL  https://github.com/hunmeng/tampermonkey_ad
@@ -39,14 +39,15 @@
     const KEY_SESSION_SECRET = '__ad_kill_session_secret__';
     const KEY_ADGUARD_ENABLED = 'adguard_rules_enabled';
     const KEY_ADGUARD_SOURCES = 'adguard_filter_sources';
-    const KEY_ADGUARD_CACHE = 'adguard_compiled_cache_v1';
+    const KEY_ADGUARD_CACHE = 'adguard_compiled_cache_v2';
+    const KEY_ADGUARD_CACHE_LEGACY = 'adguard_compiled_cache_v1';
     const KEY_ADGUARD_LAST_ATTEMPT = 'adguard_last_fetch_attempt';
 
     const TEMP_BYPASS_DURATION_MS = 15000;
     const ADGUARD_UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;
     const ADGUARD_FETCH_COOLDOWN_MS = 5 * 60 * 1000;
-    const MAX_GLOBAL_HIDE_SELECTORS = 1500;
-    const MAX_BLOCKED_DOMAINS = 15000;
+    const MAX_GLOBAL_HIDE_SELECTORS = 3000;
+    const MAX_BLOCKED_DOMAINS = 25000;
 
     const BUILTIN_FILTERS = [
         {
@@ -56,14 +57,20 @@
             defaultEnabled: true
         },
         {
+            id: 'adguard_base',
+            name: 'AdGuard 英文/基础规则·精简版 (2_optimized，含 EasyList)',
+            url: 'https://filters.adtidy.org/extension/chromium/filters/2_optimized.txt',
+            defaultEnabled: true
+        },
+        {
             id: 'adguard_popup',
             name: 'AdGuard 弹窗规则 (19)',
             url: 'https://filters.adtidy.org/extension/chromium/filters/19.txt',
             defaultEnabled: true
         },
         {
-            id: 'adguard_base',
-            name: 'AdGuard 基础规则 (2·体积较大)',
+            id: 'adguard_base_full',
+            name: 'AdGuard 英文/基础规则·完整版 (2·体积较大)',
             url: 'https://filters.adtidy.org/extension/chromium/filters/2.txt',
             defaultEnabled: false
         }
@@ -589,6 +596,9 @@
             }
             const compiled = parseAdGuardFilterTexts(successTexts);
             GM_setValue(KEY_ADGUARD_CACHE, compiled);
+            if (typeof GM_deleteValue === 'function') {
+                try { GM_deleteValue(KEY_ADGUARD_CACHE_LEGACY); } catch (e) {}
+            }
             console.log(
                 `[终极防御系统] AdGuard 规则更新完成：域名CSS ${compiled.stats.domainCssCount} 条，` +
                 `通用CSS ${compiled.stats.globalCssCount} 条，拦截域名 ${compiled.stats.blockedDomainCount} 个`
@@ -1669,7 +1679,7 @@
             lines.push('操作说明：');
             lines.push('• 输入 toggle：开启/关闭 AdGuard 规则拦截');
             lines.push('• 输入 update：立即拉取并刷新全部已勾选规则');
-            lines.push('• 输入 1 / 2 / 3：切换对应内置订阅源');
+            lines.push('• 输入 1 / 2 / 3 / 4：切换对应内置订阅源');
             lines.push('• 输入 add https://... ：添加自定义规则 URL');
             lines.push('• 输入 del 1：删除对应编号的自定义 URL');
 
@@ -1816,6 +1826,7 @@
                 }
                 const keys = GM_listValues();
                 const staleKeys = keys.filter((k) => {
+                    if (k === KEY_ADGUARD_CACHE_LEGACY) return true;
                     if (k.startsWith('defense_enabled_') && GM_getValue(k, false) === false) return true;
                     if (k.startsWith('defense_follow_subframes_') && GM_getValue(k, true) === true) return true;
                     if (k.startsWith('defense_iframe_exempt_')) {
