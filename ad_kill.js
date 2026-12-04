@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         终极弹窗广告拦截器 (底层冻结+透明层粉碎+AdGuard引擎)
 // @namespace    http://tampermonkey.net/
-// @version      0.4.2
+// @version      0.5.0
 // @description  暴力拦截流氓弹窗、粉碎全屏透明广告层、冻结 window.open，内置高阶 AdGuard 规则引擎并自动感知外部 AdGuard 插件状态（外部已开启则自动关闭内置规则防冲突，外部关闭则自动开启；支持按主域名手动关闭）。仅开启站点生效，内嵌框架(iframe)默认跟随主站。
 // @author       Tampermonkey Script Expert
 // @github       https://github.com/hunmeng/tampermonkey_ad
@@ -44,19 +44,31 @@
     const KEY_SESSION_SECRET = '__ad_kill_session_secret__';
     const KEY_ADGUARD_SCRIPTLETS_ENABLED = 'adguard_scriptlets_enabled';
     const KEY_ADGUARD_SOURCES = 'adguard_filter_sources';
-    const KEY_ADGUARD_CACHE = 'adguard_compiled_cache_v4';
-    const LEGACY_CACHE_KEYS = ['adguard_compiled_cache_v1', 'adguard_compiled_cache_v2', 'adguard_compiled_cache_v3', 'ad_kill_run_mode', 'adguard_rules_enabled'];
-    const KEY_ADGUARD_LAST_ATTEMPT = 'adguard_last_fetch_attempt';
+    const KEY_ADGUARD_CACHE = 'adguard_compiled_cache_v5';
+    const LEGACY_CACHE_KEYS = [
+        'adguard_compiled_cache_v1',
+        'adguard_compiled_cache_v2',
+        'adguard_compiled_cache_v3',
+        'adguard_compiled_cache_v4',
+        'adguard_last_fetch_attempt',
+        'ad_kill_run_mode',
+        'adguard_rules_enabled'
+    ];
+    const KEY_ADGUARD_LAST_ATTEMPT = 'adguard_last_fetch_attempt_v5';
 
     const TEMP_BYPASS_DURATION_MS = 15000;
     const ADGUARD_UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;
     const ADGUARD_FETCH_COOLDOWN_MS = 5 * 60 * 1000;
-    const MAX_GLOBAL_HIDE_SELECTORS = 3000;
-    const MAX_BLOCKED_DOMAINS = 25000;
-    const MAX_HOST_PATH_RULES = 3000;
-    const MAX_SCRIPTLETS_PER_DOMAIN = 30;
-    const MAX_EXT_CSS_PER_DOMAIN = 40;
-    const MAX_NET_RULES_PER_DOMAIN = 60;
+    const MAX_GLOBAL_HIDE_SELECTORS = 20000;
+    const MAX_BLOCKED_DOMAINS = 80000;
+    const MAX_HOST_PATH_RULES = 15000;
+    const MAX_IMAGE_DOMAINS = 10000;
+    const MAX_IMAGE_HOST_PATH_RULES = 5000;
+    const MAX_POPUP_DOMAINS = 15000;
+    const MAX_POPUP_HOST_PATH_RULES = 3000;
+    const MAX_SCRIPTLETS_PER_DOMAIN = 40;
+    const MAX_EXT_CSS_PER_DOMAIN = 60;
+    const MAX_NET_RULES_PER_DOMAIN = 100;
 
     const BUILTIN_FILTERS = [
         {
@@ -273,6 +285,23 @@
         return `defense_adguard_mode_${domain}`;
     }
 
+    function getExternalAdGuardHintKey(domain) {
+        return `adguard_ext_hint_${domain}`;
+    }
+
+    // 缓存上次探测到的外部 AdGuard 在该主站的开关状态（'on' | 'off' | ''），用于下次加载 0ms 极速启动，仍会每次实时复验自愈
+    function getExternalAdGuardHint(domain) {
+        const val = GM_getValue(getExternalAdGuardHintKey(domain), '');
+        if (val === 'on' || val === 'off') return val;
+        return '';
+    }
+
+    function setExternalAdGuardHint(domain, state) {
+        if (state === 'on' || state === 'off') {
+            GM_setValue(getExternalAdGuardHintKey(domain), state);
+        }
+    }
+
     // 按主域名独立记录内置 AdGuard 效果模式：'auto'（默认自动跟随外部 AdGuard 反相开关）| 'off'（仅本站手动关闭）| 'on'（仅本站强制开启）
     function getSiteAdGuardMode(domain) {
         const val = GM_getValue(getSiteAdGuardModeKey(domain), 'auto');
@@ -322,7 +351,7 @@
     // [module] adguard_parser.js
     // ==========================================
     // AdGuard 开放规则解析与预编译
-    // 支持：通配顶级域(xxx.*)、Top 12 Scriptlets、#?# 扩展CSS、$domain= 定向与路径规则
+    // 支持：通配顶级域(xxx.*)、高频 Scriptlets、#?# 扩展CSS、按资源类型分桶($image/$popup/通用/$redirect/$domain=)与路径规则
 
     const UNSUPPORTED_CSS_MARKERS = [
         ':-abp-', ':has-text(', ':contains(', ':matches-css', ':xpath(',
@@ -333,14 +362,15 @@
         '*', 'html', 'body', 'div', 'span', 'a', 'p', 'img', 'iframe', 'script',
         'section', 'article', 'main', 'header', 'footer', 'nav', 'aside', 'ul', 'li', 'video'
     ]);
-    // 仅允许通用/脚本/子框架/XHR 修饰符进入域名级网络拦截表；
-    // 明确排除 popup / image / media / ping / beacon / other，防止把仅限弹窗或图片的规则误伤到视频流或播放器 fetch/iframe
-    const ALLOWED_NET_OPTIONS = new Set([
-        'third-party', '3p', 'script', 'subdocument', 'frame',
-        'xmlhttprequest', 'xhr', 'all', 'important'
-    ]);
 
-    // 支持的 Top 12 高频 AdGuard / uBO Scriptlet 名称归一表
+    const GENERAL_NET_TYPES = new Set([
+        'script', 'subdocument', 'frame', 'xmlhttprequest', 'xhr',
+        'all', 'stylesheet', 'font', 'ping', 'beacon', 'other'
+    ]);
+    const SAFE_NOOP_REDIRECT_RE = /^(?:noop|empty|1x1-transparent|2x2-transparent|3x2-transparent|prevent-fab|googlesyndication|google-analytics|scorecardresearch|doubleclick|popads)/i;
+    const IMAGE_REDIRECT_RE = /transparent|\.(?:gif|png|jpg|webp|svg)$/i;
+
+    // 支持的高频 AdGuard / uBO Scriptlet 名称归一表
     const SCRIPTLET_ALIAS_MAP = {
         'abort-on-property-read': 'abort-on-property-read',
         'aopr': 'abort-on-property-read',
@@ -359,8 +389,17 @@
         'prevent-setinterval': 'prevent-setInterval',
         'nosiif': 'prevent-setInterval',
         'no-setinterval-if': 'prevent-setInterval',
+        'adjust-settimeout': 'adjust-setTimeout',
+        'nano-settimeout-booster': 'adjust-setTimeout',
+        'adjust-setinterval': 'adjust-setInterval',
+        'nano-setinterval-booster': 'adjust-setInterval',
         'prevent-window-open': 'prevent-window-open',
         'nowoif': 'prevent-window-open',
+        'prevent-fetch': 'prevent-fetch',
+        'no-fetch-if': 'prevent-fetch',
+        'prevent-xhr': 'prevent-xhr',
+        'no-xhr-if': 'prevent-xhr',
+        'prevent-element-src-loading': 'prevent-element-src-loading',
         'noeval': 'noeval',
         'prevent-eval-if': 'prevent-eval-if',
         'noeval-if': 'prevent-eval-if',
@@ -371,32 +410,46 @@
         'json-prune': 'json-prune'
     };
 
-    // 支持普通域名与通配顶级域（如 example.com, sub.example.com, example.*, sub.example.*）
+    // 支持普通域名、Punycode 顶级域、IPv4 与通配顶级域（如 example.com, sub.example.com, example.*, sub.example.*）
     function isValidRuleDomain(domain) {
         if (!domain || domain.includes('/') || domain.length > 120) return false;
-        if (/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain)) return true;
+        if (/^[a-z0-9.-]+\.(?:[a-z]{2,}|xn--[a-z0-9-]{2,})$/.test(domain)) return true;
+        if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(domain)) return true;
         if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.\*$/.test(domain)) return true;
         return false;
     }
 
+    // 允许引号或 [...] 属性选择器内的分号（如 div[style="width: 100%; height: 90px;"]），仅拒绝选择器外部的 { } ;
     function isSafeCssSelector(selector, isGlobal) {
-        if (!selector || selector.length > 260) return false;
-        if (selector.includes('{') || selector.includes('}') || selector.includes(';')) return false;
+        if (!selector || selector.length > 500) return false;
         const lower = selector.toLowerCase();
         for (let i = 0; i < UNSUPPORTED_CSS_MARKERS.length; i++) {
             if (lower.includes(UNSUPPORTED_CSS_MARKERS[i])) return false;
         }
         if (isGlobal && TOO_BROAD_GLOBAL_SELECTORS.has(lower.trim())) return false;
-        let round = 0, square = 0;
+        let round = 0;
+        let square = 0;
+        let quote = '';
         for (let i = 0; i < selector.length; i++) {
             const ch = selector[i];
+            if (ch === '\\') { i++; continue; }
+            if (quote) {
+                if (ch === quote) quote = '';
+                continue;
+            }
+            if (ch === '\'' || ch === '"') {
+                quote = ch;
+                continue;
+            }
+            if (ch === '{' || ch === '}') return false;
+            if (ch === ';' && square === 0) return false;
             if (ch === '(') round++;
             else if (ch === ')') round--;
             else if (ch === '[') square++;
             else if (ch === ']') square--;
             if (round < 0 || square < 0) return false;
         }
-        return round === 0 && square === 0;
+        return !quote && round === 0 && square === 0;
     }
 
     // 解析 AdGuard //scriptlet('name', 'arg1', ...) 或 uBO +js(name, arg1, ...)
@@ -473,17 +526,24 @@
             let depth = 1;
             let argEnd = -1;
             let inRegex = false;
+            let quote = '';
             for (let i = argStart; i < expr.length; i++) {
                 const ch = expr[i];
                 if (ch === '\\') { i++; continue; }
-                if (ch === '/' && i === argStart) inRegex = true;
-                else if (ch === '/' && inRegex) inRegex = false;
-                if (!inRegex) {
-                    if (ch === '(') depth++;
-                    else if (ch === ')') {
-                        depth--;
-                        if (depth === 0) { argEnd = i; break; }
-                    }
+                if (!quote && ch === '/' && i === argStart) { inRegex = true; continue; }
+                if (inRegex) {
+                    if (ch === '/') inRegex = false;
+                    continue;
+                }
+                if (quote) {
+                    if (ch === quote) quote = '';
+                    continue;
+                }
+                if (ch === '\'' || ch === '"') { quote = ch; continue; }
+                if (ch === '(') depth++;
+                else if (ch === ')') {
+                    depth--;
+                    if (depth === 0) { argEnd = i; break; }
                 }
             }
             if (argEnd < 0) return null;
@@ -513,9 +573,36 @@
         return ops.length > 0 ? { base, ops } : null;
     }
 
+    // 查找包裹指定位置的最内层未闭合 :has( 的起始索引（兼容 :has(> div:not(.x) > span:contains(AD))）
+    function findEnclosingHasIndex(prefix) {
+        let depth = 0;
+        let quote = '';
+        for (let i = prefix.length - 1; i >= 0; i--) {
+            const ch = prefix[i];
+            if (quote) {
+                if (ch === quote && prefix[i - 1] !== '\\') quote = '';
+                continue;
+            }
+            if (ch === '\'' || ch === '"') { quote = ch; continue; }
+            if (ch === ')') depth++;
+            else if (ch === '(') {
+                if (depth > 0) {
+                    depth--;
+                } else {
+                    const before = prefix.slice(0, i).toLowerCase();
+                    if (before.endsWith(':has')) {
+                        return i - 4;
+                    }
+                    return -1;
+                }
+            }
+        }
+        return -1;
+    }
+
     // 括号感知提取过程化伪类，如 :has-text(foo):upward(2) / :matches-css(position: fixed)
     function parseExtendedCssSelector(rawSelector) {
-        if (!rawSelector || rawSelector.length > 300) return null;
+        if (!rawSelector || rawSelector.length > 500) return null;
         // 先将 :-abp-has( 统一转换为原生 :has(
         const normalized = rawSelector.replace(/:-abp-has\(/gi, ':has(').trim();
 
@@ -528,7 +615,8 @@
         if (
             lower.includes(':xpath(') || lower.includes(':style(') ||
             lower.includes(':remove(') || lower.includes(':watch-attr(') ||
-            lower.includes(':matches-property(') || lower.includes(':others(')
+            lower.includes(':matches-property(') || lower.includes(':matches-attr(') ||
+            lower.includes(':others(') || lower.includes(':nth-ancestor(')
         ) {
             return null;
         }
@@ -537,19 +625,27 @@
         const firstMatch = pseudoRe.exec(normalized);
         if (!firstMatch) return null;
 
-        // 处理 div.box:has(> a:has-text(广告)) 嵌套写法
+        // 处理 div.box:has(> div:not(.x) > a:has-text(广告)) 嵌套写法
         const prefix = normalized.slice(0, firstMatch.index);
-        if (/:has\([^)]*$/i.test(prefix)) {
-            const hasStart = prefix.toLowerCase().lastIndexOf(':has(');
+        const hasStart = findEnclosingHasIndex(prefix);
+        if (hasStart >= 0) {
             const outerBase = prefix.slice(0, hasStart).trim();
             if (!outerBase || TOO_BROAD_GLOBAL_SELECTORS.has(outerBase.toLowerCase()) || !isSafeCssSelector(outerBase, false)) {
                 return null;
             }
             let depth = 0;
             let hasEnd = -1;
+            let quote = '';
             for (let i = hasStart + 4; i < normalized.length; i++) {
-                if (normalized[i] === '(') depth++;
-                else if (normalized[i] === ')') {
+                const ch = normalized[i];
+                if (ch === '\\') { i++; continue; }
+                if (quote) {
+                    if (ch === quote) quote = '';
+                    continue;
+                }
+                if (ch === '\'' || ch === '"') { quote = ch; continue; }
+                if (ch === '(') depth++;
+                else if (ch === ')') {
                     depth--;
                     if (depth === 0) { hasEnd = i; break; }
                 }
@@ -577,10 +673,21 @@
         return { procedural: chain };
     }
 
-    function parseNetworkOptions(optStr) {
-        if (!optStr) return { safe: true, posDomains: [], negDomains: [] };
+    function parseNetworkOptions(optStr, isAllowNet) {
+        if (!optStr) {
+            return { safe: true, posDomains: [], negDomains: [], buckets: ['general'], party: 'any' };
+        }
         const posDomains = [];
         const negDomains = [];
+        let thirdPartyOnly = false;
+        let firstPartyOnly = false;
+        let hasGeneralType = false;
+        let hasImageType = false;
+        let hasPopupType = false;
+        let hasMediaType = false;
+        let hasRedirect = false;
+        let redirectIsImage = false;
+
         const tokens = optStr.split(',');
         for (let i = 0; i < tokens.length; i++) {
             const tok = tokens[i].trim().toLowerCase();
@@ -599,11 +706,65 @@
                 }
                 continue;
             }
-            if (!ALLOWED_NET_OPTIONS.has(tok)) {
-                return { safe: false, posDomains: [], negDomains: [] };
+            if (tok === 'third-party' || tok === '3p') {
+                thirdPartyOnly = true;
+                continue;
+            }
+            if (tok === '~third-party' || tok === '1p' || tok === 'first-party') {
+                firstPartyOnly = true;
+                continue;
+            }
+            if (tok === 'important' || tok === 'match-case') {
+                continue;
+            }
+            if (GENERAL_NET_TYPES.has(tok)) {
+                hasGeneralType = true;
+                continue;
+            }
+            if (tok === 'image') {
+                hasImageType = true;
+                continue;
+            }
+            if (tok === 'popup') {
+                hasPopupType = true;
+                continue;
+            }
+            if (tok === 'media') {
+                hasMediaType = true;
+                continue;
+            }
+            if (tok.startsWith('redirect=') || tok.startsWith('redirect-rule=')) {
+                if (isAllowNet) return { safe: false };
+                const target = tok.slice(tok.indexOf('=') + 1).trim();
+                if (!SAFE_NOOP_REDIRECT_RE.test(target)) return { safe: false };
+                hasRedirect = true;
+                if (IMAGE_REDIRECT_RE.test(target)) redirectIsImage = true;
+                continue;
+            }
+            // 其他修饰符（badfilter / document / generichide / elemhide / stealth / csp / removeparam 等）跳过以免误伤
+            return { safe: false };
+        }
+
+        if (thirdPartyOnly && firstPartyOnly) return { safe: false };
+        // 纯 $media 规则明确跳过，防止误伤视频流
+        if (hasMediaType && !hasGeneralType && !hasImageType && !hasPopupType) {
+            return { safe: false };
+        }
+
+        const buckets = [];
+        if (!hasGeneralType && !hasImageType && !hasPopupType) {
+            buckets.push(hasRedirect && redirectIsImage ? 'image' : 'general');
+        } else {
+            if (hasGeneralType) {
+                buckets.push('general');
+            } else {
+                if (hasImageType) buckets.push('image');
+                if (hasPopupType) buckets.push('popup');
             }
         }
-        return { safe: true, posDomains, negDomains };
+
+        const party = thirdPartyOnly ? '3p' : (firstPartyOnly ? '1p' : 'any');
+        return { safe: true, posDomains, negDomains, buckets, party };
     }
 
     function parseAdGuardFilterTexts(texts) {
@@ -616,13 +777,21 @@
         const domainExtCssExcMap = Object.create(null);
         const domainNetBlockMap = Object.create(null);
         const domainNetAllowMap = Object.create(null);
+        const domainImageBlockMap = Object.create(null);
+        const domainPopupBlockMap = Object.create(null);
         const hostPathMap = Object.create(null);
+        const imageHostPathMap = Object.create(null);
+        const popupHostPathMap = Object.create(null);
 
         const globalHideSet = new Set();
         const globalUnhideSet = new Set();
         const blockedDomainSet = new Set();
         const allowedDomainSet = new Set();
+        const imageDomainSet = new Set();
+        const popupDomainSet = new Set();
         let hostPathCount = 0;
+        let imageHostPathCount = 0;
+        let popupHostPathCount = 0;
 
         const addToMapSet = (map, domain, val, maxPerDomain) => {
             if (!map[domain]) map[domain] = new Set();
@@ -811,7 +980,7 @@
                     continue;
                 }
 
-                // 5. 网络规则：纯域名、主域+路径（||host/path）、$domain= 定向规则与 @@ 白名单
+                // 5. 网络规则：按资源类型分桶（general / image / popup）+ 纯域名/IP、主域+路径（||host/path）、$domain= 定向规则与 @@ 白名单
                 const isAllowNet = line.startsWith('@@');
                 const netBody = isAllowNet ? line.slice(2) : line;
                 if (netBody.startsWith('/') && netBody.endsWith('/')) continue;
@@ -819,71 +988,116 @@
                 const dollarIdx = netBody.indexOf('$');
                 const patternPart = (dollarIdx >= 0 ? netBody.slice(0, dollarIdx) : netBody).trim();
                 const optPart = (dollarIdx >= 0 ? netBody.slice(dollarIdx + 1) : '').trim();
-                const parsedOpts = parseNetworkOptions(optPart);
+                const parsedOpts = parseNetworkOptions(optPart, isAllowNet);
                 if (!parsedOpts.safe) continue;
 
-                // 5a. 纯域名模式：||ad.com^
-                const pureDomMatch = patternPart.match(/^\|\|([a-z0-9.-]+\.[a-z]{2,})\^?$/i);
-                if (pureDomMatch && (patternPart.endsWith('^') || isAllowNet)) {
-                    const targetDom = pureDomMatch[1].toLowerCase();
-                    if (parsedOpts.posDomains.length > 0) {
-                        const targetMap = isAllowNet ? domainNetAllowMap : domainNetBlockMap;
+                const partySuffix = parsedOpts.party === '3p' ? '3' : (parsedOpts.party === '1p' ? '1' : '');
+                const addScopedTokenToBuckets = (token) => {
+                    if (isAllowNet) {
                         for (let d = 0; d < parsedOpts.posDomains.length; d++) {
-                            addToMapSet(targetMap, parsedOpts.posDomains[d], `d:${targetDom}`, MAX_NET_RULES_PER_DOMAIN);
+                            addToMapSet(domainNetAllowMap, parsedOpts.posDomains[d], token, MAX_NET_RULES_PER_DOMAIN);
                         }
+                        return;
+                    }
+                    for (let b = 0; b < parsedOpts.buckets.length; b++) {
+                        const bkt = parsedOpts.buckets[b];
+                        const tMap = bkt === 'image' ? domainImageBlockMap : (bkt === 'popup' ? domainPopupBlockMap : domainNetBlockMap);
+                        for (let d = 0; d < parsedOpts.posDomains.length; d++) {
+                            addToMapSet(tMap, parsedOpts.posDomains[d], token, MAX_NET_RULES_PER_DOMAIN);
+                        }
+                    }
+                };
+
+                // 5a. 纯域名/IP 模式：||ad.com^ / ||ad.com / ||ad.com/ / ||1.2.3.4^
+                const pureDomMatch = patternPart.match(/^\|\|([a-z0-9.-]+\.(?:[a-z]{2,}|xn--[a-z0-9-]{2,})|(?:\d{1,3}\.){3}\d{1,3})[\^\/]?$/i);
+                if (pureDomMatch) {
+                    const targetDom = pureDomMatch[1].toLowerCase();
+                    if (parsedOpts.party === '1p' && !isAllowNet) continue;
+                    if (parsedOpts.posDomains.length > 0) {
+                        const tok = `d${partySuffix}:${targetDom}`;
+                        addScopedTokenToBuckets(tok);
                     } else if (parsedOpts.negDomains.length === 0) {
                         if (isAllowNet) {
                             allowedDomainSet.add(targetDom);
-                        } else if (blockedDomainSet.size < MAX_BLOCKED_DOMAINS) {
-                            blockedDomainSet.add(targetDom);
+                        } else {
+                            for (let b = 0; b < parsedOpts.buckets.length; b++) {
+                                const bkt = parsedOpts.buckets[b];
+                                if (bkt === 'general' && blockedDomainSet.size < MAX_BLOCKED_DOMAINS) {
+                                    blockedDomainSet.add(targetDom);
+                                } else if (bkt === 'image' && imageDomainSet.size < MAX_IMAGE_DOMAINS) {
+                                    imageDomainSet.add(targetDom);
+                                } else if (bkt === 'popup' && popupDomainSet.size < MAX_POPUP_DOMAINS) {
+                                    popupDomainSet.add(targetDom);
+                                }
+                            }
                         }
                     }
                     continue;
                 }
 
-                // 5b. 域名+路径模式：||cdn.com/ads/banner*
-                const hostPathMatch = patternPart.match(/^\|\|([a-z0-9.-]+\.[a-z]{2,})(\/[^\s^|]+)$/i);
+                // 5b. 域名/IP+路径模式：||cdn.com/ads/banner* / ||91rb.com/fc/$image
+                const hostPathMatch = patternPart.match(/^\|\|([a-z0-9.-]+\.(?:[a-z]{2,}|xn--[a-z0-9-]{2,})|(?:\d{1,3}\.){3}\d{1,3})(\/[^\s|]+)\|?$/i);
                 if (hostPathMatch) {
                     const host = hostPathMatch[1].toLowerCase();
                     const path = hostPathMatch[2].toLowerCase().replace(/\^/g, '');
-                    if (path.length >= 6 && !path.includes('||')) {
-                        const token = `p:${host}${path}`;
+                    if (path.length >= 4 && !path.includes('||')) {
+                        const fullHostPath = `${host}${path}`;
+                        const token = `p${partySuffix}:${fullHostPath}`;
                         if (parsedOpts.posDomains.length > 0) {
-                            const targetMap = isAllowNet ? domainNetAllowMap : domainNetBlockMap;
-                            for (let d = 0; d < parsedOpts.posDomains.length; d++) {
-                                addToMapSet(targetMap, parsedOpts.posDomains[d], token, MAX_NET_RULES_PER_DOMAIN);
-                            }
-                        } else if (!isAllowNet && parsedOpts.negDomains.length === 0 && hostPathCount < MAX_HOST_PATH_RULES) {
+                            addScopedTokenToBuckets(token);
+                        } else if (!isAllowNet && parsedOpts.negDomains.length === 0) {
                             const base = getBaseDomain(host);
-                            if (!hostPathMap[base]) hostPathMap[base] = new Set();
-                            if (!hostPathMap[base].has(`${host}${path}`) && hostPathMap[base].size < 25) {
-                                hostPathMap[base].add(`${host}${path}`);
-                                hostPathCount++;
+                            for (let b = 0; b < parsedOpts.buckets.length; b++) {
+                                const bkt = parsedOpts.buckets[b];
+                                if (bkt === 'general' && hostPathCount < MAX_HOST_PATH_RULES) {
+                                    if (!hostPathMap[base]) hostPathMap[base] = new Set();
+                                    if (!hostPathMap[base].has(fullHostPath) && hostPathMap[base].size < 80) {
+                                        hostPathMap[base].add(fullHostPath);
+                                        hostPathCount++;
+                                    }
+                                } else if (bkt === 'image' && imageHostPathCount < MAX_IMAGE_HOST_PATH_RULES) {
+                                    if (!imageHostPathMap[base]) imageHostPathMap[base] = new Set();
+                                    if (!imageHostPathMap[base].has(fullHostPath) && imageHostPathMap[base].size < 80) {
+                                        imageHostPathMap[base].add(fullHostPath);
+                                        imageHostPathCount++;
+                                    }
+                                } else if (bkt === 'popup' && popupHostPathCount < MAX_POPUP_HOST_PATH_RULES) {
+                                    if (!popupHostPathMap[base]) popupHostPathMap[base] = new Set();
+                                    if (!popupHostPathMap[base].has(fullHostPath) && popupHostPathMap[base].size < 80) {
+                                        popupHostPathMap[base].add(fullHostPath);
+                                        popupHostPathCount++;
+                                    }
+                                }
                             }
                         }
                     }
                     continue;
                 }
 
-                // 5c. 仅限 $domain= 定向的相对路径模式（如 /ads/popunder.js$domain=site.com）
-                if (
-                    parsedOpts.posDomains.length > 0 &&
-                    patternPart.startsWith('/') &&
-                    patternPart.length >= 8 &&
-                    !patternPart.includes('|') &&
-                    !patternPart.includes('^')
-                ) {
-                    const token = `p:${patternPart.toLowerCase()}`;
-                    const targetMap = isAllowNet ? domainNetAllowMap : domainNetBlockMap;
-                    for (let d = 0; d < parsedOpts.posDomains.length; d++) {
-                        addToMapSet(targetMap, parsedOpts.posDomains[d], token, MAX_NET_RULES_PER_DOMAIN);
+                // 5c. $domain= 定向的相对路径与图片后缀模式（如 /ads/popunder.js$domain=site.com、.gif|$image,third-party,domain=site.com、.gif^$image,domain=site.com）
+                if (parsedOpts.posDomains.length > 0 && !patternPart.startsWith('||')) {
+                    const lowerPat = patternPart.toLowerCase();
+                    if (lowerPat.startsWith('/') && lowerPat.length >= 4 && !lowerPat.includes('|') && !lowerPat.includes('^')) {
+                        addScopedTokenToBuckets(`p${partySuffix}:${lowerPat}`);
+                    } else if (
+                        parsedOpts.buckets.includes('image') &&
+                        /^\*?\.?(?:gif|jpg|jpeg|png|webp|bmp|svg)[\^|]?$/i.test(lowerPat)
+                    ) {
+                        const cleaned = lowerPat.replace(/^\*/, '').replace(/[\^|]$/, '');
+                        if (cleaned.startsWith('.')) {
+                            addScopedTokenToBuckets(`e${partySuffix}:${cleaned}`);
+                        }
                     }
                 }
             }
         }
 
         globalUnhideSet.forEach(sel => globalHideSet.delete(sel));
-        allowedDomainSet.forEach(dom => blockedDomainSet.delete(dom));
+        allowedDomainSet.forEach((dom) => {
+            blockedDomainSet.delete(dom);
+            imageDomainSet.delete(dom);
+            popupDomainSet.delete(dom);
+        });
 
         const serializeMap = (map, parseJson) => {
             const out = {};
@@ -908,11 +1122,17 @@
         const extCssExcRes = serializeMap(domainExtCssExcMap, true);
         const netBlockRes = serializeMap(domainNetBlockMap, false);
         const netAllowRes = serializeMap(domainNetAllowMap, false);
+        const imageBlockRes = serializeMap(domainImageBlockMap, false);
+        const popupBlockRes = serializeMap(domainPopupBlockMap, false);
         const hostPathRes = serializeMap(hostPathMap, false);
+        const imageHostPathRes = serializeMap(imageHostPathMap, false);
+        const popupHostPathRes = serializeMap(popupHostPathMap, false);
 
         const globalHide = Array.from(globalHideSet);
         const blockedDomains = Array.from(blockedDomainSet);
         const allowedDomains = Array.from(allowedDomainSet);
+        const imageBlockedDomains = Array.from(imageDomainSet);
+        const popupBlockedDomains = Array.from(popupDomainSet);
 
         return {
             updatedAt: Date.now(),
@@ -924,9 +1144,11 @@
                 injectCssCount: injectRes.total,
                 scriptletCount: scriptletRes.total,
                 extCssCount: extCssRes.total,
-                domainNetCount: netBlockRes.total,
-                hostPathCount: hostPathRes.total,
-                blockedDomainCount: blockedDomains.length
+                domainNetCount: netBlockRes.total + imageBlockRes.total + popupBlockRes.total,
+                hostPathCount: hostPathRes.total + imageHostPathRes.total + popupHostPathRes.total,
+                blockedDomainCount: blockedDomains.length,
+                imageDomainCount: imageBlockedDomains.length,
+                popupDomainCount: popupBlockedDomains.length
             },
             domainHide: hideRes.out,
             domainUnhide: unhideRes.out,
@@ -938,9 +1160,15 @@
             domainExtCssExc: extCssExcRes.out,
             domainNetBlocks: netBlockRes.out,
             domainNetAllows: netAllowRes.out,
+            domainImageBlocks: imageBlockRes.out,
+            domainPopupBlocks: popupBlockRes.out,
             hostPathBlocks: hostPathRes.out,
+            imageHostPathBlocks: imageHostPathRes.out,
+            popupHostPathBlocks: popupHostPathRes.out,
             blockedDomains,
-            allowedDomains
+            allowedDomains,
+            imageBlockedDomains,
+            popupBlockedDomains
         };
     }
 
@@ -953,7 +1181,7 @@
     }
 
     // 探测外部 AdGuard 广告拦截器（浏览器扩展 / 桌面客户端 / uBO 等）是否对当前网站处于开启状态
-    // 必须在 ad_kill 自身注入任何 AdGuard CSS 之前调用，避免误检自己
+    // 探测期间会同步临时停用本脚本自身的 <style> 节点，避免自检误判
     function probeExternalAdBlockerSync() {
         // 信号 1：AdGuard 桌面客户端注入特征（若当前站被 AdGuard 放行，这些注入均不存在）
         try {
@@ -966,38 +1194,74 @@
             }
         } catch (e) {}
 
-        // 信号 2：元素隐藏诱饵探测（覆盖 AdGuard 英文/EasyList + 中文 224 通用规则）
-        // 当用户在 AdGuard 中对当前网站关闭拦截（白名单/暂停）时，诱饵节点不会被隐藏 -> detected = false
+        // 信号 2：高特异性真实 AdGuard 规则诱饵探测（覆盖 AdGuard 基础 2/2_optimized、EasyList 与中文 224 规则）
+        // 仅使用站点自身 CSS 几乎不可能主动隐藏的高特异性特征，杜绝关掉外部 AdGuard 后被站点样式误判为“已开启”
         const mountParent = document.body || document.documentElement;
         if (!mountParent || typeof document.createElement !== 'function') {
             return { detected: false, reason: 'no_dom' };
         }
 
-        const baitSpecs = [
-            { id: '__ad_kill_bait_en__', cls: 'adsbygoogle adsbox ad-banner pub_300x250 textAd' },
-            { id: '__ad_kill_bait_cn__', cls: 'ad-box ad_box banner_ad guanggao ad-wrapper' }
-        ];
+        const hadStyleDisabled = appliedAdGuardStyleEl ? Boolean(appliedAdGuardStyleEl.disabled) : false;
+        const hadSheetDisabled = (appliedAdGuardStyleEl && appliedAdGuardStyleEl.sheet) ? Boolean(appliedAdGuardStyleEl.sheet.disabled) : false;
+        let toggledOwnStyle = false;
+        try {
+            if (appliedAdGuardStyleEl) {
+                if ('disabled' in appliedAdGuardStyleEl) {
+                    appliedAdGuardStyleEl.disabled = true;
+                    toggledOwnStyle = true;
+                }
+                if (appliedAdGuardStyleEl.sheet && 'disabled' in appliedAdGuardStyleEl.sheet) {
+                    appliedAdGuardStyleEl.sheet.disabled = true;
+                    toggledOwnStyle = true;
+                }
+            }
+        } catch (e) {}
+
         const created = [];
         let hiddenHit = false;
 
         try {
-            for (let i = 0; i < baitSpecs.length; i++) {
-                const el = document.createElement('div');
-                el.id = baitSpecs[i].id;
-                el.className = baitSpecs[i].cls;
-                // 不设置 display !important，确保外部 AdGuard 的 display:none!important 正常生效
-                el.setAttribute(
-                    'style',
-                    'position:fixed!important;left:-9999px!important;top:-9999px!important;width:2px!important;height:2px!important;pointer-events:none!important;'
-                );
-                el.textContent = '\u00a0';
-                mountParent.appendChild(el);
-                created.push(el);
-            }
-
             const winRef = (typeof unsafeWindow !== 'undefined' && unsafeWindow && typeof unsafeWindow.getComputedStyle === 'function')
                 ? unsafeWindow
                 : window;
+            const parentStyle = winRef.getComputedStyle ? winRef.getComputedStyle(mountParent) : null;
+            const parentVisHidden = Boolean(parentStyle && parentStyle.visibility === 'hidden');
+
+            const baseStyle = 'position:fixed!important;left:-9999px!important;top:-9999px!important;width:2px;height:2px;pointer-events:none!important;';
+
+            const makeBait = (tag, id, cls, attrs) => {
+                const el = document.createElement(tag);
+                if (id) el.id = id;
+                if (cls) el.className = cls;
+                if (attrs && typeof el.setAttribute === 'function') {
+                    const keys = Object.keys(attrs);
+                    for (let k = 0; k < keys.length; k++) {
+                        el.setAttribute(keys[k], attrs[keys[k]]);
+                    }
+                }
+                el.setAttribute('style', baseStyle);
+                el.textContent = '\u00a0';
+                mountParent.appendChild(el);
+                created.push(el);
+                return el;
+            };
+
+            // 诱饵 1（英文 Base 2 / 2_optimized / EasyList）：匹配 ins.adsbygoogle[data-ad-slot] / .adsbygoogle-noablate / .adSlotCnt / .banner-advert
+            makeBait('ins', '__ad_kill_bait_en__', 'adsbygoogle adsbygoogle-noablate adSlotCnt banner-advert', {
+                'data-ad-slot': '1234567890',
+                'data-ad-client': 'ca-pub-1234567890'
+            });
+            // 诱饵 2（英文 Base / EasyList / uBO 高特异性属性规则）：匹配 a[href^="https://ad.doubleclick.net/"]
+            makeBait('a', '__ad_kill_bait_dbl__', '', {
+                href: 'https://ad.doubleclick.net/ddm/ad/probe'
+            });
+            // 诱饵 3（中文 224 规则）：匹配 .Zi_ad_a_H / ._v_ad_container / .ad_content_mask / .ad_couplebanner
+            makeBait('div', '__ad_kill_bait_cn__', 'Zi_ad_a_H _v_ad_container ad_content_mask ad_couplebanner', null);
+            // 诱饵 4（中文 224 ID 规则）：若页面未占用 #crazy_ad_float，则探测 ###crazy_ad_float
+            const hasExistingId = typeof document.getElementById === 'function' && document.getElementById('crazy_ad_float');
+            if (!hasExistingId) {
+                makeBait('div', 'crazy_ad_float', '', null);
+            }
 
             for (let i = 0; i < created.length; i++) {
                 const el = created[i];
@@ -1009,7 +1273,7 @@
                 if (
                     style && (
                         style.display === 'none' ||
-                        style.visibility === 'hidden' ||
+                        (!parentVisHidden && style.visibility === 'hidden') ||
                         parseFloat(style.opacity) === 0 ||
                         (style.width === '0px' && style.height === '0px')
                     )
@@ -1022,6 +1286,14 @@
         } finally {
             for (let i = 0; i < created.length; i++) {
                 try { created[i].remove(); } catch (e) {}
+            }
+            if (toggledOwnStyle && appliedAdGuardStyleEl) {
+                try {
+                    if ('disabled' in appliedAdGuardStyleEl) appliedAdGuardStyleEl.disabled = hadStyleDisabled;
+                    if (appliedAdGuardStyleEl.sheet && 'disabled' in appliedAdGuardStyleEl.sheet) {
+                        appliedAdGuardStyleEl.sheet.disabled = hadSheetDisabled;
+                    }
+                } catch (e) {}
             }
         }
 
@@ -1050,20 +1322,36 @@
         const defaultIds = BUILTIN_FILTERS.filter(f => f.defaultEnabled).map(f => f.id);
         const saved = GM_getValue(KEY_ADGUARD_SOURCES, null);
         if (!saved || typeof saved !== 'object') {
-            return { enabledIds: defaultIds, customUrls: [] };
+            return { enabledIds: defaultIds, customUrls: [], knownDefaultIds: defaultIds };
         }
         const validIds = new Set(BUILTIN_FILTERS.map(f => f.id));
-        const enabledIds = Array.isArray(saved.enabledIds)
+        let enabledIds = Array.isArray(saved.enabledIds)
             ? saved.enabledIds.filter(id => validIds.has(id))
-            : defaultIds;
+            : defaultIds.slice();
+        // 升级迁移：自动合入新版本新增的默认内置订阅源，而不覆盖用户已明确取消勾选的旧订阅源
+        const knownDefaults = Array.isArray(saved.knownDefaultIds) ? new Set(saved.knownDefaultIds) : null;
+        if (knownDefaults) {
+            for (let i = 0; i < defaultIds.length; i++) {
+                if (!knownDefaults.has(defaultIds[i]) && !enabledIds.includes(defaultIds[i])) {
+                    enabledIds.push(defaultIds[i]);
+                }
+            }
+        } else if (!enabledIds.includes('adguard_annoyances') && enabledIds.length > 0) {
+            enabledIds.push('adguard_annoyances');
+        }
         const customUrls = Array.isArray(saved.customUrls)
             ? saved.customUrls.filter(u => typeof u === 'string' && /^https?:\/\//i.test(u))
             : [];
-        return { enabledIds, customUrls };
+        return { enabledIds, customUrls, knownDefaultIds: defaultIds };
     }
 
     function saveAdGuardSourceConfig(cfg) {
-        GM_setValue(KEY_ADGUARD_SOURCES, cfg);
+        const defaultIds = BUILTIN_FILTERS.filter(f => f.defaultEnabled).map(f => f.id);
+        GM_setValue(KEY_ADGUARD_SOURCES, {
+            enabledIds: Array.isArray(cfg.enabledIds) ? cfg.enabledIds : defaultIds,
+            customUrls: Array.isArray(cfg.customUrls) ? cfg.customUrls : [],
+            knownDefaultIds: defaultIds
+        });
     }
 
     function getActiveFilterUrls() {
@@ -1147,9 +1435,10 @@
                 }
             }
             console.log(
-                `[终极防御系统] AdGuard v0.4 规则更新完成：CSS ${compiled.stats.domainCssCount}+${compiled.stats.globalCssCount}，` +
+                `[终极防御系统] AdGuard v0.5 规则更新完成：CSS ${compiled.stats.domainCssCount}+${compiled.stats.globalCssCount}，` +
                 `Scriptlet ${compiled.stats.scriptletCount}，扩展CSS ${compiled.stats.extCssCount}，` +
-                `拦截域名 ${compiled.stats.blockedDomainCount}，路径/定向规则 ${compiled.stats.hostPathCount}+${compiled.stats.domainNetCount}`
+                `拦截域名 ${compiled.stats.blockedDomainCount}(图片+${compiled.stats.imageDomainCount || 0}/弹窗+${compiled.stats.popupDomainCount || 0})，` +
+                `路径/定向规则 ${compiled.stats.hostPathCount}+${compiled.stats.domainNetCount}`
             );
             return { ok: true, cache: compiled, failedNames };
         });
@@ -1164,9 +1453,15 @@
                 extCssRules: [],
                 domainNetBlocks: [],
                 domainNetAllows: [],
+                domainImageBlocks: [],
+                domainPopupBlocks: [],
                 blockedDomains: [],
                 allowedDomains: [],
-                hostPathBlocks: {}
+                imageBlockedDomains: [],
+                popupBlockedDomains: [],
+                hostPathBlocks: {},
+                imageHostPathBlocks: {},
+                popupHostPathBlocks: {}
             };
         }
 
@@ -1213,7 +1508,8 @@
         );
         const validSelectors = [];
         hideSelectors.forEach((sel) => {
-            if (supportsSelectorCheck) {
+            // 仅对含伪类/转义的选择器调用 CSS.supports 校验，普通类/ID/属性选择器直接放行（提速 20x）
+            if (supportsSelectorCheck && (sel.includes(':') || sel.includes('\\'))) {
                 try {
                     if (!CSS.supports(`selector(${sel})`)) return;
                 } catch (e) {
@@ -1224,7 +1520,7 @@
         });
 
         const cssChunks = [];
-        const chunkSize = supportsSelectorCheck ? 50 : 1;
+        const chunkSize = supportsSelectorCheck ? 80 : 1;
         for (let i = 0; i < validSelectors.length; i += chunkSize) {
             cssChunks.push(`${validSelectors.slice(i, i + chunkSize).join(',\n')} { display: none !important; }`);
         }
@@ -1288,16 +1584,24 @@
             }
         }
 
-        // 4. 当前站点命中的 $domain= 定向网络规则
+        // 4. 当前站点命中的 $domain= 定向网络规则（通用 + 图片专用 + 弹窗专用）
         const netBlockSet = new Set();
         const netAllowSet = new Set();
+        const imgBlockSet = new Set();
+        const popBlockSet = new Set();
         const domainNetBlocks = cache.domainNetBlocks || {};
         const domainNetAllows = cache.domainNetAllows || {};
+        const domainImageBlocks = cache.domainImageBlocks || {};
+        const domainPopupBlocks = cache.domainPopupBlocks || {};
         for (let i = 0; i < keys.length; i++) {
             const bl = domainNetBlocks[keys[i]];
             if (Array.isArray(bl)) for (let j = 0; j < bl.length; j++) netBlockSet.add(bl[j]);
             const al = domainNetAllows[keys[i]];
             if (Array.isArray(al)) for (let j = 0; j < al.length; j++) netAllowSet.add(al[j]);
+            const il = domainImageBlocks[keys[i]];
+            if (Array.isArray(il)) for (let j = 0; j < il.length; j++) imgBlockSet.add(il[j]);
+            const pl = domainPopupBlocks[keys[i]];
+            if (Array.isArray(pl)) for (let j = 0; j < pl.length; j++) popBlockSet.add(pl[j]);
         }
 
         return {
@@ -1306,9 +1610,15 @@
             extCssRules,
             domainNetBlocks: Array.from(netBlockSet),
             domainNetAllows: Array.from(netAllowSet),
+            domainImageBlocks: Array.from(imgBlockSet),
+            domainPopupBlocks: Array.from(popBlockSet),
             blockedDomains: Array.isArray(cache.blockedDomains) ? cache.blockedDomains : [],
             allowedDomains: Array.isArray(cache.allowedDomains) ? cache.allowedDomains : [],
-            hostPathBlocks: (cache.hostPathBlocks && typeof cache.hostPathBlocks === 'object') ? cache.hostPathBlocks : {}
+            imageBlockedDomains: Array.isArray(cache.imageBlockedDomains) ? cache.imageBlockedDomains : [],
+            popupBlockedDomains: Array.isArray(cache.popupBlockedDomains) ? cache.popupBlockedDomains : [],
+            hostPathBlocks: (cache.hostPathBlocks && typeof cache.hostPathBlocks === 'object') ? cache.hostPathBlocks : {},
+            imageHostPathBlocks: (cache.imageHostPathBlocks && typeof cache.imageHostPathBlocks === 'object') ? cache.imageHostPathBlocks : {},
+            popupHostPathBlocks: (cache.popupHostPathBlocks && typeof cache.popupHostPathBlocks === 'object') ? cache.popupHostPathBlocks : {}
         };
     }
 
@@ -1509,36 +1819,57 @@
 
         let adBlockedSet = new Set(Array.isArray(config && config.adBlockedDomains) ? config.adBlockedDomains : []);
         let adAllowedSet = new Set(Array.isArray(config && config.adAllowedDomains) ? config.adAllowedDomains : []);
+        let adImageBlockedSet = new Set(Array.isArray(config && config.adImageBlockedDomains) ? config.adImageBlockedDomains : []);
+        let adPopupBlockedSet = new Set(Array.isArray(config && config.adPopupBlockedDomains) ? config.adPopupBlockedDomains : []);
         let hostPathBlocks = (config && config.hostPathBlocks && typeof config.hostPathBlocks === 'object') ? config.hostPathBlocks : {};
-        let domainNetBlockDomains = new Set();
-        let domainNetAllowDomains = new Set();
-        let domainNetBlockPatterns = [];
-        let domainNetAllowPatterns = [];
+        let imageHostPathBlocks = (config && config.imageHostPathBlocks && typeof config.imageHostPathBlocks === 'object') ? config.imageHostPathBlocks : {};
+        let popupHostPathBlocks = (config && config.popupHostPathBlocks && typeof config.popupHostPathBlocks === 'object') ? config.popupHostPathBlocks : {};
         let extCssRules = Array.isArray(config && config.extCssRules) ? config.extCssRules : [];
 
-        function loadDomainNetRules(blocks, allows) {
-            domainNetBlockDomains = new Set();
-            domainNetAllowDomains = new Set();
-            domainNetBlockPatterns = [];
-            domainNetAllowPatterns = [];
-            if (Array.isArray(blocks)) {
-                for (let i = 0; i < blocks.length; i++) {
-                    const tok = blocks[i];
-                    if (typeof tok !== 'string') continue;
-                    if (tok.startsWith('d:')) domainNetBlockDomains.add(tok.slice(2));
-                    else if (tok.startsWith('p:')) domainNetBlockPatterns.push(tok.slice(2));
-                }
-            }
-            if (Array.isArray(allows)) {
-                for (let i = 0; i < allows.length; i++) {
-                    const tok = allows[i];
-                    if (typeof tok !== 'string') continue;
-                    if (tok.startsWith('d:')) domainNetAllowDomains.add(tok.slice(2));
-                    else if (tok.startsWith('p:')) domainNetAllowPatterns.push(tok.slice(2));
-                }
-            }
+        function createEmptyScopedBucket() {
+            return { anyDomains: new Set(), thirdDomains: new Set(), patterns: [] };
         }
-        loadDomainNetRules(config && config.domainNetBlocks, config && config.domainNetAllows);
+
+        let domainNetBlockBucket = createEmptyScopedBucket();
+        let domainNetAllowBucket = createEmptyScopedBucket();
+        let domainImageBlockBucket = createEmptyScopedBucket();
+        let domainPopupBlockBucket = createEmptyScopedBucket();
+
+        function parseScopedBucket(tokens) {
+            const bucket = createEmptyScopedBucket();
+            if (!Array.isArray(tokens)) return bucket;
+            for (let i = 0; i < tokens.length; i++) {
+                const tok = tokens[i];
+                if (typeof tok !== 'string') continue;
+                const colon = tok.indexOf(':');
+                if (colon <= 0) continue;
+                const prefix = tok.slice(0, colon);
+                const val = tok.slice(colon + 1);
+                if (!val) continue;
+                const type = prefix[0];
+                const party = prefix[1] === '3' ? '3p' : (prefix[1] === '1' ? '1p' : 'any');
+                if (type === 'd') {
+                    if (party === '3p') bucket.thirdDomains.add(val);
+                    else bucket.anyDomains.add(val);
+                } else if (type === 'p' || type === 'e') {
+                    bucket.patterns.push({ kind: type, party, val });
+                }
+            }
+            return bucket;
+        }
+
+        function loadDomainNetRules(blocks, allows, imageBlocks, popupBlocks) {
+            if (blocks !== undefined) domainNetBlockBucket = parseScopedBucket(blocks);
+            if (allows !== undefined) domainNetAllowBucket = parseScopedBucket(allows);
+            if (imageBlocks !== undefined) domainImageBlockBucket = parseScopedBucket(imageBlocks);
+            if (popupBlocks !== undefined) domainPopupBlockBucket = parseScopedBucket(popupBlocks);
+        }
+        loadDomainNetRules(
+            (config && config.domainNetBlocks) || [],
+            (config && config.domainNetAllows) || [],
+            (config && config.domainImageBlocks) || [],
+            (config && config.domainPopupBlocks) || []
+        );
 
         let tempBypassUntil = 0;
         function isBypassedOrInactive() {
@@ -1556,7 +1887,7 @@
             } catch (e) {}
         }
 
-        console.log("[终极防御系统] 核心引擎 v0.4 已在 document-start 阶段原生注入");
+        console.log("[终极防御系统] 核心引擎 v0.5 已在 document-start 阶段原生注入");
 
         function compileMatcher(patternStr) {
             if (!patternStr) return null;
@@ -1648,68 +1979,120 @@
             }
         }
 
-        // 综合判断 URL 是否命中 AdGuard 网络规则（全局域名 + 主域路径 + 当前站 $domain= 定向规则）
-        function isAdBlockedUrl(urlStr) {
-            if (!urlStr) return false;
-            if (
-                adBlockedSet.size === 0 &&
-                domainNetBlockDomains.size === 0 &&
-                domainNetBlockPatterns.length === 0 &&
-                Object.keys(hostPathBlocks).length === 0
-            ) {
-                return false;
+        function matchesScopedBucket(bucket, suffixes, hostAndPath, pathAndSearch, pathnameLower, isFirstParty, allowFirstPartyDomain) {
+            if (!bucket) return false;
+            const pats = bucket.patterns;
+            for (let i = 0; i < pats.length; i++) {
+                const p = pats[i];
+                if (p.party === '3p' && isFirstParty) continue;
+                if (p.party === '1p' && !isFirstParty) continue;
+                if (p.kind === 'e') {
+                    if (pathnameLower.endsWith(p.val) || pathAndSearch.endsWith(p.val)) return true;
+                } else {
+                    const hay = p.val.startsWith('/') ? pathAndSearch : hostAndPath;
+                    if (matchWildcardPattern(hay, p.val)) return true;
+                }
             }
+            if (bucket.anyDomains.size > 0 || bucket.thirdDomains.size > 0) {
+                for (let i = 0; i < suffixes.length; i++) {
+                    const s = suffixes[i];
+                    if (!isFirstParty && bucket.thirdDomains.has(s)) return true;
+                    if ((allowFirstPartyDomain || !isFirstParty) && bucket.anyDomains.has(s)) return true;
+                }
+            }
+            return false;
+        }
+
+        function matchesHostPathMap(map, targetBase, hostAndPath) {
+            if (!map) return false;
+            const list = map[targetBase];
+            if (!Array.isArray(list)) return false;
+            for (let i = 0; i < list.length; i++) {
+                if (matchWildcardPattern(hostAndPath, list[i])) return true;
+            }
+            return false;
+        }
+
+        // 综合判断 URL 是否命中 AdGuard 网络规则（按资源类型分桶：'general' | 'image' | 'popup'）
+        // 仅在内置 AdGuard 生效时工作；$image / $popup 专用规则绝不误伤视频流 fetch / XHR / iframe
+        function isAdBlockedUrl(urlStr, resourceKind) {
+            if (!urlStr || !enableAdGuardNet) return false;
+            const kind = resourceKind || 'general';
             try {
                 const targetUrl = new win.URL(urlStr, win.location.href);
                 if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') return false;
                 const host = targetUrl.hostname.toLowerCase().replace(/\.$/, '');
-                if (!host) return false;
+                if (!host || ADGUARD_INTERNAL_HOSTS.has(host)) return false;
 
-                const hostAndPath = `${host}${targetUrl.pathname}${targetUrl.search}`.toLowerCase();
-                const pathAndSearch = `${targetUrl.pathname}${targetUrl.search}`.toLowerCase();
-
-                // 1. 当前站定向白名单与全局域名白名单
-                for (let i = 0; i < domainNetAllowPatterns.length; i++) {
-                    if (matchWildcardPattern(hostAndPath, domainNetAllowPatterns[i])) return false;
-                }
-
-                const parts = host.split('.');
-                const suffixes = [];
-                if (parts.length >= 2) {
-                    for (let i = 0; i <= parts.length - 2; i++) {
-                        suffixes.push(parts.slice(i).join('.'));
-                    }
-                }
-                for (let i = 0; i < suffixes.length; i++) {
-                    if (domainNetAllowDomains.has(suffixes[i]) || adAllowedSet.has(suffixes[i])) {
-                        return false;
-                    }
-                }
-
-                // 2. 当前站定向路径规则（允许拦截同站广告路径，如 /ads/popunder.js$domain=site.com）
-                for (let i = 0; i < domainNetBlockPatterns.length; i++) {
-                    const pat = domainNetBlockPatterns[i];
-                    const hay = pat.startsWith('/') ? pathAndSearch : hostAndPath;
-                    if (matchWildcardPattern(hay, pat)) return true;
-                }
-
-                // 3. 全局主域+路径规则（如 ||cdn.good.com/ads/banner.js）
+                const pathnameLower = (targetUrl.pathname || '').toLowerCase();
+                const pathAndSearch = `${pathnameLower}${(targetUrl.search || '').toLowerCase()}`;
+                const hostAndPath = `${host}${pathAndSearch}`;
                 const targetBase = getDomain(host);
-                const hpList = hostPathBlocks[targetBase];
-                if (Array.isArray(hpList)) {
-                    for (let i = 0; i < hpList.length; i++) {
-                        if (matchWildcardPattern(hostAndPath, hpList[i])) return true;
+                const isFirstParty = allowedDomains.has(targetBase);
+
+                const suffixes = [];
+                if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+                    suffixes.push(host);
+                } else {
+                    const parts = host.split('.');
+                    if (parts.length >= 2) {
+                        for (let i = 0; i <= parts.length - 2; i++) {
+                            suffixes.push(parts.slice(i).join('.'));
+                        }
                     }
                 }
 
-                // 4. 域名级黑名单（永不整域拦截主站与当前框架自身域名）
-                if (allowedDomains.has(targetBase)) return false;
-
+                // 1. 白名单优先（当前站定向 @@ 与全局 @@）
+                if (matchesScopedBucket(domainNetAllowBucket, suffixes, hostAndPath, pathAndSearch, pathnameLower, isFirstParty, true)) {
+                    return false;
+                }
                 for (let i = 0; i < suffixes.length; i++) {
-                    if (domainNetBlockDomains.has(suffixes[i]) || adBlockedSet.has(suffixes[i])) {
+                    if (adAllowedSet.has(suffixes[i])) return false;
+                }
+
+                // 2. 通用桶（对所有资源类型生效）
+                if (matchesScopedBucket(domainNetBlockBucket, suffixes, hostAndPath, pathAndSearch, pathnameLower, isFirstParty, false)) {
+                    return true;
+                }
+                if (matchesHostPathMap(hostPathBlocks, targetBase, hostAndPath)) {
+                    return true;
+                }
+                if (!isFirstParty && adBlockedSet.size > 0) {
+                    for (let i = 0; i < suffixes.length; i++) {
+                        if (adBlockedSet.has(suffixes[i])) return true;
+                    }
+                }
+
+                // 3. 图片专用桶（$image 规则：仅拦截 <img> 与广告图链接，永不干扰视频流与播放器 XHR/fetch）
+                if (kind === 'image') {
+                    if (matchesScopedBucket(domainImageBlockBucket, suffixes, hostAndPath, pathAndSearch, pathnameLower, isFirstParty, false)) {
                         return true;
                     }
+                    if (matchesHostPathMap(imageHostPathBlocks, targetBase, hostAndPath)) {
+                        return true;
+                    }
+                    if (!isFirstParty && adImageBlockedSet.size > 0) {
+                        for (let i = 0; i < suffixes.length; i++) {
+                            if (adImageBlockedSet.has(suffixes[i])) return true;
+                        }
+                    }
                 }
+
+                // 4. 弹窗专用桶（$popup 规则：仅拦截 window.open / 点击重定向 / 广告横幅 <a>，永不干扰视频流）
+                if (kind === 'popup') {
+                    if (matchesScopedBucket(domainPopupBlockBucket, suffixes, hostAndPath, pathAndSearch, pathnameLower, isFirstParty, false)) {
+                        return true;
+                    }
+                    if (matchesHostPathMap(popupHostPathBlocks, targetBase, hostAndPath)) {
+                        return true;
+                    }
+                    if (!isFirstParty && adPopupBlockedSet.size > 0) {
+                        for (let i = 0; i < suffixes.length; i++) {
+                            if (adPopupBlockedSet.has(suffixes[i])) return true;
+                        }
+                    }
+                }
+
                 return false;
             } catch (e) {
                 return false;
@@ -1719,11 +2102,59 @@
         // ==========================================
         // [module] core/scriptlets.js
         // ==========================================
-        // AdGuard Top 12 Scriptlets 原生执行引擎
+        // AdGuard 高频 Scriptlets 原生执行引擎（支持 16 种核心脚本小片）
         const ABORT_MAGIC = `__ad_kill_abort_${Math.random().toString(36).slice(2)}__`;
         const preventWindowOpenPatterns = [];
+        const preventFetchRules = [];
+        const preventXhrRules = [];
+        const preventElementSrcRules = [];
+        const adjustTimeoutRules = [];
+        const adjustIntervalRules = [];
         const executedScriptletKeys = new Set();
         let abortErrorSilenced = false;
+
+        function parsePropsToMatchSpec(spec) {
+            if (!spec || spec === '*') return null;
+            const str = String(spec).trim();
+            if (!str) return null;
+            // 兼容 AdGuard prevent-fetch/xhr 的 'url:pattern method:GET' 与纯模式写法
+            const urlTokenMatch = str.match(/(?:^|\s)url:(\S+)/i);
+            if (urlTokenMatch) {
+                return compileMatcher(urlTokenMatch[1]);
+            }
+            if (/\s(?:method|body|mode|credentials|headers):/i.test(str)) {
+                const firstTok = str.split(/\s+/)[0];
+                return firstTok ? compileMatcher(firstTok) : null;
+            }
+            return compileMatcher(str);
+        }
+
+        function matchesPreventFetchScriptlet(url) {
+            if (preventFetchRules.length === 0 || !url) return false;
+            for (let i = 0; i < preventFetchRules.length; i++) {
+                if (preventFetchRules[i](url)) return true;
+            }
+            return false;
+        }
+
+        function matchesPreventXhrScriptlet(url) {
+            if (preventXhrRules.length === 0 || !url) return false;
+            for (let i = 0; i < preventXhrRules.length; i++) {
+                if (preventXhrRules[i](url)) return true;
+            }
+            return false;
+        }
+
+        function matchesElementSrcScriptlet(tagName, url) {
+            if (preventElementSrcRules.length === 0 || !url) return false;
+            const upper = String(tagName || '').toUpperCase();
+            for (let i = 0; i < preventElementSrcRules.length; i++) {
+                const r = preventElementSrcRules[i];
+                if (r.tag && r.tag !== '*' && r.tag !== upper) continue;
+                if (r.match && r.match(url)) return true;
+            }
+            return false;
+        }
 
         function ensureAbortErrorSilenced() {
             if (abortErrorSilenced) return;
@@ -1874,7 +2305,7 @@
             try {
                 const origSetTimeout = win.setTimeout;
                 win.setTimeout = function(cb, delay) {
-                    if (!isBypassedOrInactive() && timeoutRules.length > 0 && cb) {
+                    if (!isBypassedOrInactive() && cb && (timeoutRules.length > 0 || adjustTimeoutRules.length > 0)) {
                         const cbStr = typeof cb === 'function' ? String(cb) : String(cb || '');
                         const dNum = Number(delay) || 0;
                         for (let i = 0; i < timeoutRules.length; i++) {
@@ -1884,6 +2315,14 @@
                             console.warn('[终极防御系统] Scriptlet prevent-setTimeout 拦截');
                             reportBlock('scriptlet_timeout', cbStr.slice(0, 80));
                             return origSetTimeout.call(win, function() {}, delay);
+                        }
+                        for (let i = 0; i < adjustTimeoutRules.length; i++) {
+                            const r = adjustTimeoutRules[i];
+                            if (r.cbMatch && !r.cbMatch(cbStr)) continue;
+                            if (r.delayMatch && !r.delayMatch(dNum)) continue;
+                            const args = Array.prototype.slice.call(arguments);
+                            args[1] = Math.max(0, Math.round(dNum * r.boost));
+                            return origSetTimeout.apply(this, args);
                         }
                     }
                     return origSetTimeout.apply(this, arguments);
@@ -1899,7 +2338,7 @@
             try {
                 const origSetInterval = win.setInterval;
                 win.setInterval = function(cb, delay) {
-                    if (!isBypassedOrInactive() && intervalRules.length > 0 && cb) {
+                    if (!isBypassedOrInactive() && cb && (intervalRules.length > 0 || adjustIntervalRules.length > 0)) {
                         const cbStr = typeof cb === 'function' ? String(cb) : String(cb || '');
                         const dNum = Number(delay) || 0;
                         for (let i = 0; i < intervalRules.length; i++) {
@@ -1909,6 +2348,14 @@
                             console.warn('[终极防御系统] Scriptlet prevent-setInterval 拦截');
                             reportBlock('scriptlet_interval', cbStr.slice(0, 80));
                             return origSetInterval.call(win, function() {}, 86400000);
+                        }
+                        for (let i = 0; i < adjustIntervalRules.length; i++) {
+                            const r = adjustIntervalRules[i];
+                            if (r.cbMatch && !r.cbMatch(cbStr)) continue;
+                            if (r.delayMatch && !r.delayMatch(dNum)) continue;
+                            const args = Array.prototype.slice.call(arguments);
+                            args[1] = Math.max(10, Math.round(dNum * r.boost));
+                            return origSetInterval.apply(this, args);
                         }
                     }
                     return origSetInterval.apply(this, arguments);
@@ -2041,7 +2488,7 @@
             if (executedScriptletKeys.has(sig)) return;
             executedScriptletKeys.add(sig);
 
-            const [name, arg0, arg1] = entry;
+            const [name, arg0, arg1, arg2] = entry;
             try {
                 if (name === 'abort-on-property-read' && arg0) {
                     hookPropertyChain(win, arg0, (obj, prop) => {
@@ -2119,6 +2566,38 @@
                         delayMatch: compileDelayMatcher(arg1)
                     });
                     ensureIntervalPatched();
+                } else if (name === 'adjust-setTimeout' && arg0 && arg0 !== '*') {
+                    const boostNum = parseFloat(arg2);
+                    const boost = (!isNaN(boostNum) && boostNum > 0) ? boostNum : 0.05;
+                    adjustTimeoutRules.push({
+                        cbMatch: compileMatcher(arg0),
+                        delayMatch: compileDelayMatcher(arg1),
+                        boost
+                    });
+                    ensureTimeoutPatched();
+                } else if (name === 'adjust-setInterval' && arg0 && arg0 !== '*') {
+                    const boostNum = parseFloat(arg2);
+                    const boost = (!isNaN(boostNum) && boostNum > 0) ? boostNum : 0.05;
+                    adjustIntervalRules.push({
+                        cbMatch: compileMatcher(arg0),
+                        delayMatch: compileDelayMatcher(arg1),
+                        boost
+                    });
+                    ensureIntervalPatched();
+                } else if (name === 'prevent-fetch' && arg0 && arg0 !== '*') {
+                    const m = parsePropsToMatchSpec(arg0);
+                    if (m) preventFetchRules.push(m);
+                } else if (name === 'prevent-xhr' && arg0 && arg0 !== '*') {
+                    const m = parsePropsToMatchSpec(arg0);
+                    if (m) preventXhrRules.push(m);
+                } else if (name === 'prevent-element-src-loading' && arg0 && arg1) {
+                    const m = compileMatcher(arg1);
+                    if (m) {
+                        preventElementSrcRules.push({
+                            tag: String(arg0).trim().toUpperCase(),
+                            match: m
+                        });
+                    }
                 } else if (name === 'prevent-window-open') {
                     const pat = arg0 ? compileMatcher(arg0) : () => true;
                     if (pat) preventWindowOpenPatterns.push(pat);
@@ -2186,8 +2665,13 @@
                     if (!cur.querySelectorAll) return null;
                     let matchedChild = false;
                     try {
-                        const kids = cur.querySelectorAll(step.childBase || '*');
-                        const lim = Math.min(kids.length, 60);
+                        let childSel = (step.childBase || '*').trim();
+                        // 浏览器 element.querySelectorAll 要求以 > / + / ~ 开头的相对选择器前置 :scope
+                        if (/^[>+~]/.test(childSel)) {
+                            childSel = `:scope ${childSel}`;
+                        }
+                        const kids = cur.querySelectorAll(childSel);
+                        const lim = Math.min(kids.length, 300);
                         for (let k = 0; k < lim; k++) {
                             if (evaluateProceduralOps(kids[k], step.childOps)) {
                                 matchedChild = true;
@@ -2216,7 +2700,7 @@
                 } catch (e) {
                     continue;
                 }
-                const limit = Math.min(candidates.length, 200);
+                const limit = Math.min(candidates.length, 1500);
                 for (let j = 0; j < limit; j++) {
                     const el = candidates[j];
                     if (!el || el.__adKillExtHidden) continue;
@@ -2255,6 +2739,16 @@
             }, 220);
         }
 
+        function restoreExtHiddenElements() {
+            for (let i = 0; i < extHiddenElements.length; i++) {
+                try {
+                    extHiddenElements[i].style.removeProperty('display');
+                    extHiddenElements[i].__adKillExtHidden = false;
+                } catch (e) {}
+            }
+            extHiddenElements.length = 0;
+        }
+
         // 监听来自油猴沙盒的动态配置更新与临时放行事件
         if (eventUpdateConfigName) {
             win.addEventListener(eventUpdateConfigName, function(event) {
@@ -2263,15 +2757,10 @@
                     if (!patch || typeof patch !== 'object') return;
                     if (typeof patch.paused === 'boolean') {
                         defenseActive = !patch.paused;
-                        if (patch.paused) {
-                            for (let i = 0; i < extHiddenElements.length; i++) {
-                                try {
-                                    extHiddenElements[i].style.removeProperty('display');
-                                    extHiddenElements[i].__adKillExtHidden = false;
-                                } catch (e) {}
-                            }
-                            extHiddenElements.length = 0;
-                        }
+                        if (patch.paused) restoreExtHiddenElements();
+                    }
+                    if (patch.clearExtHidden) {
+                        restoreExtHiddenElements();
                     }
                     if (typeof patch.topBaseDomain === 'string') {
                         topBaseDomain = patch.topBaseDomain;
@@ -2292,11 +2781,33 @@
                     if (Array.isArray(patch.adAllowedDomains)) {
                         adAllowedSet = new Set(patch.adAllowedDomains);
                     }
+                    if (Array.isArray(patch.adImageBlockedDomains)) {
+                        adImageBlockedSet = new Set(patch.adImageBlockedDomains);
+                    }
+                    if (Array.isArray(patch.adPopupBlockedDomains)) {
+                        adPopupBlockedSet = new Set(patch.adPopupBlockedDomains);
+                    }
                     if (patch.hostPathBlocks && typeof patch.hostPathBlocks === 'object') {
                         hostPathBlocks = patch.hostPathBlocks;
                     }
-                    if (Array.isArray(patch.domainNetBlocks) || Array.isArray(patch.domainNetAllows)) {
-                        loadDomainNetRules(patch.domainNetBlocks, patch.domainNetAllows);
+                    if (patch.imageHostPathBlocks && typeof patch.imageHostPathBlocks === 'object') {
+                        imageHostPathBlocks = patch.imageHostPathBlocks;
+                    }
+                    if (patch.popupHostPathBlocks && typeof patch.popupHostPathBlocks === 'object') {
+                        popupHostPathBlocks = patch.popupHostPathBlocks;
+                    }
+                    if (
+                        Array.isArray(patch.domainNetBlocks) ||
+                        Array.isArray(patch.domainNetAllows) ||
+                        Array.isArray(patch.domainImageBlocks) ||
+                        Array.isArray(patch.domainPopupBlocks)
+                    ) {
+                        loadDomainNetRules(
+                            patch.domainNetBlocks,
+                            patch.domainNetAllows,
+                            patch.domainImageBlocks,
+                            patch.domainPopupBlocks
+                        );
                     }
                     if (Array.isArray(patch.scriptlets)) {
                         executeScriptletList(patch.scriptlets);
@@ -2306,7 +2817,7 @@
                         scheduleExtCssSweep();
                     }
                     if (patch.sweepNow && typeof sweepStaticAdNodes === 'function') {
-                        sweepStaticAdNodes();
+                        sweepStaticAdNodes(false);
                     }
                 } catch (e) {}
             });
@@ -2352,7 +2863,7 @@
                 }
             }
 
-            if (isCrossDomain(targetUrl) || isAdBlockedUrl(targetUrl)) {
+            if (isCrossDomain(targetUrl) || isAdBlockedUrl(targetUrl, 'popup')) {
                 console.warn(`[终极防御系统] 成功物理隔离跨站/广告弹窗 -> ${targetUrl}`);
                 reportBlock('window_open_cross', targetUrl);
                 return createFakeWindowProxy();
@@ -2404,6 +2915,8 @@
 
         function patchElementSrcSetter(proto, tagLabel) {
             if (!proto) return;
+            const kind = tagLabel === 'img' ? 'image' : 'general';
+            const upperTag = tagLabel.toUpperCase();
             try {
                 const desc = Object.getOwnPropertyDescriptor(proto, 'src');
                 if (desc && typeof desc.set === 'function' && desc.configurable) {
@@ -2412,7 +2925,12 @@
                         enumerable: desc.enumerable,
                         get: desc.get,
                         set: function(val) {
-                            if (!isBypassedOrInactive() && typeof val === 'string' && isAdBlockedUrl(val)) {
+                            if (
+                                enableAdGuardNet &&
+                                !isBypassedOrInactive() &&
+                                typeof val === 'string' &&
+                                (isAdBlockedUrl(val, kind) || matchesElementSrcScriptlet(upperTag, val))
+                            ) {
                                 console.warn(`[终极防御系统] AdGuard 规则拦截动态 ${tagLabel}.src -> ${val}`);
                                 reportBlock('adguard_src', val);
                                 return;
@@ -2478,14 +2996,21 @@
                             enableAdGuardNet &&
                             !isBypassedOrInactive() &&
                             typeof name === 'string' &&
-                            name.toLowerCase() === 'src' &&
-                            (this.tagName === 'SCRIPT' || this.tagName === 'IFRAME' || this.tagName === 'IMG') &&
-                            typeof value === 'string' &&
-                            isAdBlockedUrl(value)
+                            typeof value === 'string'
                         ) {
-                            console.warn(`[终极防御系统] AdGuard 规则拦截 ${this.tagName} setAttribute(src) -> ${value}`);
-                            reportBlock('adguard_attr_src', value);
-                            return;
+                            const lowerName = name.toLowerCase();
+                            const tag = this.tagName;
+                            if (
+                                (lowerName === 'src' && (tag === 'SCRIPT' || tag === 'IFRAME' || tag === 'IMG')) ||
+                                (lowerName === 'href' && tag === 'LINK')
+                            ) {
+                                const kind = tag === 'IMG' ? 'image' : 'general';
+                                if (isAdBlockedUrl(value, kind) || matchesElementSrcScriptlet(tag, value)) {
+                                    console.warn(`[终极防御系统] AdGuard 规则拦截 ${tag} setAttribute(${lowerName}) -> ${value}`);
+                                    reportBlock('adguard_attr_src', value);
+                                    return;
+                                }
+                            }
                         }
                         return origSetAttr.apply(this, arguments);
                     };
@@ -2499,10 +3024,20 @@
                     win.fetch = function(input, init) {
                         if (enableAdGuardNet && !isBypassedOrInactive()) {
                             const reqUrl = typeof input === 'string' ? input : (input && input.url);
-                            if (reqUrl && isAdBlockedUrl(reqUrl)) {
-                                console.warn(`[终极防御系统] AdGuard 规则拦截 fetch -> ${reqUrl}`);
-                                reportBlock('adguard_fetch', reqUrl);
-                                return Promise.reject(new win.TypeError('Blocked by ad_kill AdGuard filter'));
+                            if (reqUrl) {
+                                if (matchesPreventFetchScriptlet(reqUrl, init)) {
+                                    console.warn(`[终极防御系统] Scriptlet prevent-fetch 拦截 -> ${reqUrl}`);
+                                    reportBlock('scriptlet_fetch', reqUrl);
+                                    if (typeof win.Response === 'function') {
+                                        return win.Promise.resolve(new win.Response('', { status: 200, statusText: 'OK' }));
+                                    }
+                                    return win.Promise.resolve({ ok: true, status: 200, text: () => win.Promise.resolve(''), json: () => win.Promise.resolve({}) });
+                                }
+                                if (isAdBlockedUrl(reqUrl, 'general')) {
+                                    console.warn(`[终极防御系统] AdGuard 规则拦截 fetch -> ${reqUrl}`);
+                                    reportBlock('adguard_fetch', reqUrl);
+                                    return win.Promise.reject(new win.TypeError('Blocked by ad_kill AdGuard filter'));
+                                }
                             }
                         }
                         return origFetch.apply(this, arguments);
@@ -2516,20 +3051,42 @@
                     const origXhrOpen = xhrProto.open;
                     const origXhrSend = xhrProto.send;
                     xhrProto.open = function(method, url) {
-                        this.__adKillBlockedUrl = (enableAdGuardNet && !isBypassedOrInactive() && typeof url === 'string' && isAdBlockedUrl(url))
-                            ? url
-                            : '';
+                        this.__adKillBlockedUrl = '';
+                        this.__adKillPreventXhrUrl = '';
+                        if (enableAdGuardNet && !isBypassedOrInactive() && typeof url === 'string') {
+                            if (matchesPreventXhrScriptlet(url, method)) {
+                                this.__adKillPreventXhrUrl = url;
+                            } else if (isAdBlockedUrl(url, 'general')) {
+                                this.__adKillBlockedUrl = url;
+                            }
+                        }
                         return origXhrOpen.apply(this, arguments);
                     };
                     xhrProto.send = function() {
-                        if (enableAdGuardNet && this.__adKillBlockedUrl && !isBypassedOrInactive()) {
-                            const blockedUrl = this.__adKillBlockedUrl;
-                            console.warn(`[终极防御系统] AdGuard 规则拦截 XHR -> ${blockedUrl}`);
-                            reportBlock('adguard_xhr', blockedUrl);
-                            try {
-                                if (typeof this.onerror === 'function') this.onerror(new win.Event('error'));
-                            } catch (e) {}
-                            return;
+                        if (enableAdGuardNet && !isBypassedOrInactive()) {
+                            if (this.__adKillPreventXhrUrl) {
+                                const blockedUrl = this.__adKillPreventXhrUrl;
+                                console.warn(`[终极防御系统] Scriptlet prevent-xhr 拦截 -> ${blockedUrl}`);
+                                reportBlock('scriptlet_xhr', blockedUrl);
+                                try {
+                                    Object.defineProperty(this, 'readyState', { configurable: true, value: 4 });
+                                    Object.defineProperty(this, 'status', { configurable: true, value: 200 });
+                                    Object.defineProperty(this, 'responseText', { configurable: true, value: '' });
+                                    Object.defineProperty(this, 'response', { configurable: true, value: '' });
+                                } catch (e) {}
+                                try { if (typeof this.onreadystatechange === 'function') this.onreadystatechange(new win.Event('readystatechange')); } catch (e) {}
+                                try { if (typeof this.onload === 'function') this.onload(new win.Event('load')); } catch (e) {}
+                                return;
+                            }
+                            if (this.__adKillBlockedUrl) {
+                                const blockedUrl = this.__adKillBlockedUrl;
+                                console.warn(`[终极防御系统] AdGuard 规则拦截 XHR -> ${blockedUrl}`);
+                                reportBlock('adguard_xhr', blockedUrl);
+                                try {
+                                    if (typeof this.onerror === 'function') this.onerror(new win.Event('error'));
+                                } catch (e) {}
+                                return;
+                            }
                         }
                         return origXhrSend.apply(this, arguments);
                     };
@@ -2540,7 +3097,7 @@
                 if (win.navigator && typeof win.navigator.sendBeacon === 'function') {
                     const origBeacon = win.navigator.sendBeacon.bind(win.navigator);
                     win.navigator.sendBeacon = function(url, data) {
-                        if (enableAdGuardNet && !isBypassedOrInactive() && typeof url === 'string' && isAdBlockedUrl(url)) {
+                        if (enableAdGuardNet && !isBypassedOrInactive() && typeof url === 'string' && isAdBlockedUrl(url, 'general')) {
                             console.warn(`[终极防御系统] AdGuard 规则拦截 sendBeacon -> ${url}`);
                             reportBlock('adguard_beacon', url);
                             return true;
@@ -2568,7 +3125,7 @@
                         const isDownload = Boolean(this.hasAttribute && this.hasAttribute('download'));
                         const isHttpLike = /^https?:/i.test(href);
                         const isGhostPopup = !isDownload && isHttpLike && (target === '_blank' || !target) && !doc.contains(this);
-                        const isCrossClick = isCrossDomain(href) || isAdBlockedUrl(href);
+                        const isCrossClick = isCrossDomain(href) || isAdBlockedUrl(href, 'popup');
                         const isSubframeBlank = isCrossOriginSubframe && target === '_blank';
 
                         if (isGhostPopup || isCrossClick || isSubframeBlank) {
@@ -2605,6 +3162,8 @@
         const SAFE_OVERLAY_HINT_RE = /adguard|ag-assistant|player|video|plyr|vjs-|jw-|dplayer|artplayer|xgplayer|ckplayer|controls|subtitle|danmaku|captcha|turnstile|recaptcha|hcaptcha|modal|dialog/i;
 
         function isProtectedUiElement(node) {
+            // 保护挂载了 Shadow DOM 的容器（如外部 AdGuard 元素选框/助手或现代播放器控制壳）
+            if (node.shadowRoot) return true;
             const idStr = typeof node.id === 'string' ? node.id : '';
             const clsStr = typeof node.className === 'string' ? node.className : '';
             if ((idStr && SAFE_OVERLAY_HINT_RE.test(idStr)) || (clsStr && SAFE_OVERLAY_HINT_RE.test(clsStr))) {
@@ -2667,12 +3226,54 @@
             }
         }
 
+        function hideAdElementReversibly(el) {
+            if (!el || el.__adKillExtHidden) return false;
+            el.__adKillExtHidden = true;
+            try {
+                if (el.style && el.style.setProperty) {
+                    el.style.setProperty('display', 'none', 'important');
+                } else if (el.style) {
+                    el.style.display = 'none';
+                } else {
+                    el.remove();
+                    return true;
+                }
+                extHiddenElements.push(el);
+                return true;
+            } catch (e) {
+                return false;
+            }
+        }
+
+        function getImgCandidateUrls(node) {
+            const out = [];
+            const directSrc = (node.getAttribute && node.getAttribute('src')) || node.src || '';
+            if (directSrc) out.push(directSrc);
+            if (node.getAttribute) {
+                const lazyAttrs = ['data-src', 'data-original', 'data-lazy-src'];
+                for (let i = 0; i < lazyAttrs.length; i++) {
+                    const v = node.getAttribute(lazyAttrs[i]);
+                    if (v && !out.includes(v)) out.push(v);
+                }
+            }
+            return out;
+        }
+
+        function collapseEmptyAdAnchorWrapper(parentEl) {
+            if (!parentEl || parentEl.tagName !== 'A' || parentEl.__adKillExtHidden) return;
+            if (parentEl.querySelector && parentEl.querySelector('video, audio, input, textarea, img')) return;
+            const textLen = (parentEl.textContent || '').trim().length;
+            if (textLen <= 20) {
+                hideAdElementReversibly(parentEl);
+            }
+        }
+
         function checkAdResourceNode(node) {
-            if (!node || isBypassedOrInactive()) return false;
+            if (!node || !enableAdGuardNet || isBypassedOrInactive()) return false;
             const tag = node.tagName;
-            if (tag === 'SCRIPT' || tag === 'IFRAME' || tag === 'IMG') {
+            if (tag === 'SCRIPT' || tag === 'IFRAME') {
                 const src = (node.getAttribute && node.getAttribute('src')) || node.src || '';
-                if (src && isAdBlockedUrl(src)) {
+                if (src && (isAdBlockedUrl(src, 'general') || matchesElementSrcScriptlet(tag, src))) {
                     console.warn(`[终极防御系统] AdGuard 规则移除广告 ${tag} -> ${src}`);
                     node.remove();
                     reportBlock('adguard_dom_el', src);
@@ -2680,27 +3281,33 @@
                 }
                 return false;
             }
-            // 清扫指向广告域名的静态图片横幅链接
+            if (tag === 'IMG') {
+                const urls = getImgCandidateUrls(node);
+                for (let i = 0; i < urls.length; i++) {
+                    const u = urls[i];
+                    if (isAdBlockedUrl(u, 'image') || matchesElementSrcScriptlet('IMG', u)) {
+                        const parentEl = node.parentElement;
+                        console.warn(`[终极防御系统] AdGuard 规则移除广告 IMG -> ${u}`);
+                        node.remove();
+                        collapseEmptyAdAnchorWrapper(parentEl);
+                        reportBlock('adguard_dom_img', u);
+                        return true;
+                    }
+                }
+                return false;
+            }
+            // 清扫指向广告/弹窗域名的静态图片横幅链接
             if (tag === 'A' && !node.__adKillExtHidden) {
                 const href = node.href || (node.getAttribute && node.getAttribute('href')) || '';
-                if (href && isAdBlockedUrl(href)) {
+                if (href && isAdBlockedUrl(href, 'popup')) {
                     if (node.querySelector && node.querySelector('video, audio, input, textarea')) return false;
                     const textLen = (node.textContent || '').trim().length;
-                    if (textLen <= 40) {
-                        node.__adKillExtHidden = true;
-                        try {
-                            if (node.style && node.style.setProperty) {
-                                node.style.setProperty('display', 'none', 'important');
-                            } else if (node.style) {
-                                node.style.display = 'none';
-                            } else {
-                                node.remove();
-                            }
-                            extHiddenElements.push(node);
+                    if (textLen <= 50) {
+                        if (hideAdElementReversibly(node)) {
                             console.warn(`[终极防御系统] AdGuard 规则隐藏广告横幅链接 -> ${href}`);
                             reportBlock('adguard_ad_link', href);
                             return true;
-                        } catch (e) {}
+                        }
                     }
                 }
             }
@@ -2780,8 +3387,8 @@
                 const metas = root.querySelectorAll('meta[http-equiv]');
                 for (let i = 0; i < metas.length; i++) checkMetaRefresh(metas[i]);
 
-                const resources = root.querySelectorAll('script[src], iframe, img[src], a[href]');
-                const resLimit = Math.min(resources.length, 50);
+                const resources = root.querySelectorAll('script[src], iframe, img[src], img[data-src], img[data-original], img[data-lazy-src], a[href]');
+                const resLimit = Math.min(resources.length, 400);
                 for (let i = 0; i < resLimit; i++) {
                     const r = resources[i];
                     if (!checkAdResourceNode(r) && r.tagName === 'IFRAME') {
@@ -2790,34 +3397,48 @@
                 }
 
                 const candidates = root.querySelectorAll('a, div, ins');
-                const candLimit = Math.min(candidates.length, 40);
+                const candLimit = Math.min(candidates.length, 80);
                 for (let i = 0; i < candLimit; i++) {
                     enqueueOverlayCandidate(candidates[i]);
                 }
             }
         }
 
-        // DOM 就绪或热激活 AdGuard 规则后补扫存量静态广告（meta / iframe / img / 广告横幅链接 / 遮罩 / 扩展 CSS / remove-attr）
-        function sweepStaticAdNodes() {
+        let delayedSweepTimer = null;
+        function scheduleDelayedAdSweep() {
+            if (!enableAdGuardNet || delayedSweepTimer !== null) return;
+            delayedSweepTimer = nativeSetTimeout(() => {
+                delayedSweepTimer = null;
+                sweepStaticAdNodes(true);
+            }, 900);
+        }
+
+        // DOM 就绪或热激活 AdGuard 规则后全页清扫静态与延迟渲染广告（不再 200 节点截断，完整覆盖视频下方广告区）
+        function sweepStaticAdNodes(isFollowUp) {
             if (isBypassedOrInactive()) return;
             if (doc.head) {
                 const metas = doc.head.querySelectorAll('meta[http-equiv]');
                 for (let i = 0; i < metas.length; i++) checkMetaRefresh(metas[i]);
             }
             if (doc.body && doc.body.querySelectorAll) {
-                const adNodes = doc.body.querySelectorAll('iframe[src], img[src], a[href]');
-                const adLim = Math.min(adNodes.length, 200);
-                for (let i = 0; i < adLim; i++) {
-                    checkAdResourceNode(adNodes[i]);
+                if (enableAdGuardNet) {
+                    const adNodes = doc.body.querySelectorAll('iframe[src], img[src], img[data-src], img[data-original], img[data-lazy-src], a[href]');
+                    const adLim = Math.min(adNodes.length, 3000);
+                    for (let i = 0; i < adLim; i++) {
+                        checkAdResourceNode(adNodes[i]);
+                    }
                 }
                 const candidates = doc.body.querySelectorAll('a, div, ins');
-                const lim = Math.min(candidates.length, 100);
+                const lim = Math.min(candidates.length, 300);
                 for (let i = 0; i < lim; i++) {
                     enqueueOverlayCandidate(candidates[i]);
                 }
             }
             runExtCssSweep();
             runDomCleanupScriptlets();
+            if (!isFollowUp && enableAdGuardNet) {
+                scheduleDelayedAdSweep();
+            }
         }
 
         try {
@@ -2829,8 +3450,11 @@
                     if (mutation.type === 'attributes') {
                         const target = mutation.target;
                         if (!target || target.nodeType !== win.Node.ELEMENT_NODE) continue;
+                        const attrName = mutation.attributeName;
                         if (target.tagName === 'META') {
                             checkMetaRefresh(target);
+                        } else if (attrName === 'src' || attrName === 'href' || attrName === 'data-src') {
+                            checkAdResourceNode(target);
                         } else if (OVERLAY_CANDIDATE_TAGS.has(target.tagName)) {
                             enqueueOverlayCandidate(target);
                         }
@@ -2852,7 +3476,7 @@
                         childList: true,
                         subtree: true,
                         attributes: true,
-                        attributeFilter: ['style', 'class', 'content']
+                        attributeFilter: ['style', 'class', 'content', 'src', 'href', 'data-src']
                     });
                 } else {
                     win.requestAnimationFrame(startObserver);
@@ -2860,7 +3484,7 @@
             };
             startObserver();
 
-            doc.addEventListener('DOMContentLoaded', sweepStaticAdNodes, { once: true });
+            doc.addEventListener('DOMContentLoaded', () => sweepStaticAdNodes(false), { once: true });
         } catch (e) {}
 
         // --- 4. 全局点击事件极度净化 ---
@@ -2876,7 +3500,7 @@
                 const href = target.href || '';
                 const linkTarget = target.getAttribute ? target.getAttribute('target') : '';
 
-                if (isCrossDomain(href) || isAdBlockedUrl(href)) {
+                if (isCrossDomain(href) || isAdBlockedUrl(href, 'popup')) {
                     event.preventDefault();
                     event.stopPropagation();
                     console.warn(`[终极防御系统] 拦截到跨站/广告点击重定向 -> ${href}`);
@@ -2903,7 +3527,7 @@
             const target = event.target;
             if (target && target.tagName === 'FORM') {
                 const action = target.action || win.location.href;
-                if (isCrossDomain(action) || isAdBlockedUrl(action)) {
+                if (isCrossDomain(action) || isAdBlockedUrl(action, 'popup')) {
                     event.preventDefault();
                     event.stopPropagation();
                     console.warn(`[终极防御系统] 拦截到跨站表单提交重定向 -> ${action}`);
@@ -2920,7 +3544,7 @@
                     if (!event || !event.cancelable || event.downloadRequest) return;
                     if (event.navigationType !== 'push' && event.navigationType !== 'replace') return;
                     const destUrl = event.destination && event.destination.url;
-                    if (destUrl && (isCrossDomain(destUrl) || isAdBlockedUrl(destUrl))) {
+                    if (destUrl && (isCrossDomain(destUrl) || isAdBlockedUrl(destUrl, 'popup'))) {
                         event.preventDefault();
                         console.warn(`[终极防御系统] 拦截到跨站页面强跳(Navigation API) -> ${destUrl}`);
                         reportBlock('navigation_redirect', destUrl);
@@ -2937,6 +3561,24 @@
     let hasInjected = false;
     let builtInAdGuardApplied = false;
 
+    function buildBundleConfigFields(bundle) {
+        return {
+            adBlockedDomains: bundle ? bundle.blockedDomains : [],
+            adAllowedDomains: bundle ? bundle.allowedDomains : [],
+            adImageBlockedDomains: bundle ? bundle.imageBlockedDomains : [],
+            adPopupBlockedDomains: bundle ? bundle.popupBlockedDomains : [],
+            hostPathBlocks: bundle ? bundle.hostPathBlocks : {},
+            imageHostPathBlocks: bundle ? bundle.imageHostPathBlocks : {},
+            popupHostPathBlocks: bundle ? bundle.popupHostPathBlocks : {},
+            domainNetBlocks: bundle ? bundle.domainNetBlocks : [],
+            domainNetAllows: bundle ? bundle.domainNetAllows : [],
+            domainImageBlocks: bundle ? bundle.domainImageBlocks : [],
+            domainPopupBlocks: bundle ? bundle.domainPopupBlocks : [],
+            scriptlets: bundle ? bundle.scriptlets : [],
+            extCssRules: bundle ? bundle.extCssRules : []
+        };
+    }
+
     function activateDefense(topBaseDomain, enableAdGuardNow) {
         const useAdGuard = Boolean(enableAdGuardNow);
         const adGuardCache = useAdGuard ? getAdGuardCache() : null;
@@ -2952,13 +3594,7 @@
                 builtInAdGuardApplied = true;
                 patch.enableAdGuardNet = true;
                 if (bundle) {
-                    patch.adBlockedDomains = bundle.blockedDomains;
-                    patch.adAllowedDomains = bundle.allowedDomains;
-                    patch.hostPathBlocks = bundle.hostPathBlocks;
-                    patch.domainNetBlocks = bundle.domainNetBlocks;
-                    patch.domainNetAllows = bundle.domainNetAllows;
-                    patch.scriptlets = bundle.scriptlets;
-                    patch.extCssRules = bundle.extCssRules;
+                    Object.assign(patch, buildBundleConfigFields(bundle));
                     patch.sweepNow = true;
                     if (bundle.cssText && !appliedAdGuardStyleEl) {
                         applyAdGuardCssText(bundle.cssText);
@@ -2977,21 +3613,14 @@
             }
         }
 
-        const config = {
+        const config = Object.assign({
             topBaseDomain: topBaseDomain || '',
             isCrossOriginSubframe: !isTopFrame && Boolean(topBaseDomain) && topBaseDomain !== baseDomain,
             enableAdGuardNet: useAdGuard,
             eventBlockName: EVT_BLOCK_NOTIFY,
             eventBypassName: EVT_TEMP_BYPASS,
-            eventUpdateConfigName: EVT_UPDATE_CONFIG,
-            adBlockedDomains: bundle ? bundle.blockedDomains : [],
-            adAllowedDomains: bundle ? bundle.allowedDomains : [],
-            hostPathBlocks: bundle ? bundle.hostPathBlocks : {},
-            domainNetBlocks: bundle ? bundle.domainNetBlocks : [],
-            domainNetAllows: bundle ? bundle.domainNetAllows : [],
-            scriptlets: bundle ? bundle.scriptlets : [],
-            extCssRules: bundle ? bundle.extCssRules : []
-        };
+            eventUpdateConfigName: EVT_UPDATE_CONFIG
+        }, buildBundleConfigFields(bundle));
 
         const runInjection = () => {
             if (!document.documentElement) {
@@ -3030,24 +3659,38 @@
         if (bundle.cssText) {
             applyAdGuardCssText(bundle.cssText);
         }
-        dispatchCoreConfigUpdate({
+        dispatchCoreConfigUpdate(Object.assign({
             enableAdGuardNet: enableNetAndSweep !== false,
-            adBlockedDomains: bundle.blockedDomains,
-            adAllowedDomains: bundle.allowedDomains,
-            hostPathBlocks: bundle.hostPathBlocks,
-            domainNetBlocks: bundle.domainNetBlocks,
-            domainNetAllows: bundle.domainNetAllows,
-            scriptlets: bundle.scriptlets,
-            extCssRules: bundle.extCssRules,
             sweepNow: enableNetAndSweep !== false
-        });
+        }, buildBundleConfigFields(bundle)));
+    }
+
+    function retreatBuiltInAdGuard() {
+        clearAdGuardStyle();
+        builtInAdGuardApplied = false;
+        if (hasInjected) {
+            dispatchCoreConfigUpdate({
+                enableAdGuardNet: false,
+                clearExtHidden: true,
+                adBlockedDomains: [],
+                adImageBlockedDomains: [],
+                adPopupBlockedDomains: [],
+                hostPathBlocks: {},
+                imageHostPathBlocks: {},
+                popupHostPathBlocks: {},
+                domainNetBlocks: [],
+                domainImageBlocks: [],
+                domainPopupBlocks: [],
+                extCssRules: []
+            });
+        }
     }
 
     function deactivateSpeculativeDefense() {
         clearAdGuardStyle();
         builtInAdGuardApplied = false;
         if (hasInjected) {
-            dispatchCoreConfigUpdate({ paused: true, enableAdGuardNet: false });
+            dispatchCoreConfigUpdate({ paused: true, enableAdGuardNet: false, clearExtHidden: true });
         }
     }
 
@@ -3090,7 +3733,8 @@
         const s = cache.stats;
         const total = (s.domainCssCount || 0) + (s.globalCssCount || 0) +
             (s.scriptletCount || 0) + (s.extCssCount || 0) +
-            (s.blockedDomainCount || 0) + (s.domainNetCount || 0) + (s.hostPathCount || 0);
+            (s.blockedDomainCount || 0) + (s.imageDomainCount || 0) + (s.popupDomainCount || 0) +
+            (s.domainNetCount || 0) + (s.hostPathCount || 0);
         return `${total} 条`;
     }
 
@@ -3119,7 +3763,7 @@
                 : '尚未拉取';
             const s = (cache && cache.stats) || null;
             const statsStr = s
-                ? `CSS ${s.domainCssCount}+${s.globalCssCount} | Scriptlet ${s.scriptletCount || 0} | 扩展CSS ${s.extCssCount || 0} | 广告域名 ${s.blockedDomainCount} | 路径/定向 ${(s.hostPathCount || 0) + (s.domainNetCount || 0)}`
+                ? `CSS ${s.domainCssCount}+${s.globalCssCount} | Scriptlet ${s.scriptletCount || 0} | 扩展CSS ${s.extCssCount || 0} | 广告域名 ${s.blockedDomainCount}(图+${s.imageDomainCount || 0}/弹+${s.popupDomainCount || 0}) | 路径/定向 ${(s.hostPathCount || 0) + (s.domainNetCount || 0)}`
                 : '无缓存';
 
             const statusLabelMap = {
@@ -3318,6 +3962,10 @@
                     if (k.startsWith('defense_enabled_') && GM_getValue(k, false) === false) return true;
                     if (k.startsWith('defense_follow_subframes_') && GM_getValue(k, true) === true) return true;
                     if (k.startsWith('defense_adguard_mode_') && GM_getValue(k, 'auto') === 'auto') return true;
+                    if (k.startsWith('adguard_ext_hint_')) {
+                        const dom = k.slice('adguard_ext_hint_'.length);
+                        if (!isSiteEnabled(dom)) return true;
+                    }
                     if (k.startsWith('defense_iframe_exempt_')) {
                         const v = GM_getValue(k, []);
                         return !Array.isArray(v) || v.length === 0;
@@ -3577,32 +4225,49 @@
             return;
         }
 
-        // 默认 'auto' 模式：先于 document-start 立即激活无冲突核心防弹窗引擎，再探测外部 AdGuard 是否对本站开启
-        adGuardRuntimeStatus = 'detecting';
-        resolvedAdGuardActive = null;
-        renderTopMenus();
-        activateDefense(baseDomain, false);
+        // 默认 'auto' 模式：若上次已确认外部 AdGuard 对本站关闭，则 0ms document-start 极速启动并实时复验自愈；
+        // 否则先以无冲突防弹窗引擎启动，待探测确认外部未开启后再热激活内置 AdGuard
+        const extHint = getExternalAdGuardHint(baseDomain);
+        if (extHint === 'off') {
+            adGuardRuntimeStatus = 'auto_on';
+            resolvedAdGuardActive = true;
+            renderTopMenus();
+            activateDefense(baseDomain, true);
+            ensureAdGuardRulesActiveOnTop(true);
+            syncAdGuardStateToChildren(true);
+        } else {
+            adGuardRuntimeStatus = 'detecting';
+            resolvedAdGuardActive = null;
+            renderTopMenus();
+            activateDefense(baseDomain, false);
+        }
 
         detectExternalAdBlocker((probe) => {
             // 再次确认站点模式未被改为手动关闭
             if (getSiteAdGuardMode(baseDomain) === 'off') {
                 adGuardRuntimeStatus = 'manual_off';
                 resolvedAdGuardActive = false;
+                retreatBuiltInAdGuard();
                 renderTopMenus();
                 syncAdGuardStateToChildren(false);
                 return;
             }
 
             if (probe && probe.detected) {
+                setExternalAdGuardHint(baseDomain, 'on');
                 adGuardRuntimeStatus = 'auto_off';
                 resolvedAdGuardActive = false;
+                if (builtInAdGuardApplied) {
+                    retreatBuiltInAdGuard();
+                }
                 renderTopMenus();
                 syncAdGuardStateToChildren(false);
                 console.log(`[终极防御系统] 检测到外部 AdGuard 已对主站 (${baseDomain}) 开启 (${probe.reason})，已自动关闭本脚本内置 AdGuard 效果以避免冲突。`);
             } else {
+                setExternalAdGuardHint(baseDomain, 'off');
                 adGuardRuntimeStatus = 'auto_on';
                 resolvedAdGuardActive = true;
-                ensureAdGuardRulesActiveOnTop();
+                ensureAdGuardRulesActiveOnTop(extHint === 'off' && builtInAdGuardApplied);
                 syncAdGuardStateToChildren(true);
                 renderTopMenus();
                 console.log(`[终极防御系统] 未检测到外部 AdGuard 对主站 (${baseDomain}) 生效，已自动开启本脚本内置 AdGuard 规则引擎。`);
@@ -3621,6 +4286,16 @@
         pendingTopAdGuardActive = Boolean(active);
         if (!hasInjected) return;
         if (active) {
+            // 跨域子框架在 auto 模式下额外探测本框架内外部 AdGuard 是否生效，避免仅放行主站时子框架双重拦截冲突
+            const policyDom = confirmedTopDomain || baseDomain;
+            const isCross = Boolean(confirmedTopDomain) && confirmedTopDomain !== baseDomain;
+            if (isCross && getSiteAdGuardMode(policyDom) === 'auto') {
+                const subProbe = probeExternalAdBlockerSync();
+                if (subProbe && subProbe.detected) {
+                    retreatBuiltInAdGuard();
+                    return;
+                }
+            }
             const cache = getAdGuardCache();
             if (cache) {
                 hotApplyCompiledCache(cache, true);
@@ -3628,9 +4303,7 @@
                 dispatchCoreConfigUpdate({ enableAdGuardNet: true });
             }
         } else {
-            clearAdGuardStyle();
-            builtInAdGuardApplied = false;
-            dispatchCoreConfigUpdate({ enableAdGuardNet: false });
+            retreatBuiltInAdGuard();
         }
     }
 

@@ -110,32 +110,49 @@ if (isTopFrame) {
         return;
     }
 
-    // 默认 'auto' 模式：先于 document-start 立即激活无冲突核心防弹窗引擎，再探测外部 AdGuard 是否对本站开启
-    adGuardRuntimeStatus = 'detecting';
-    resolvedAdGuardActive = null;
-    renderTopMenus();
-    activateDefense(baseDomain, false);
+    // 默认 'auto' 模式：若上次已确认外部 AdGuard 对本站关闭，则 0ms document-start 极速启动并实时复验自愈；
+    // 否则先以无冲突防弹窗引擎启动，待探测确认外部未开启后再热激活内置 AdGuard
+    const extHint = getExternalAdGuardHint(baseDomain);
+    if (extHint === 'off') {
+        adGuardRuntimeStatus = 'auto_on';
+        resolvedAdGuardActive = true;
+        renderTopMenus();
+        activateDefense(baseDomain, true);
+        ensureAdGuardRulesActiveOnTop(true);
+        syncAdGuardStateToChildren(true);
+    } else {
+        adGuardRuntimeStatus = 'detecting';
+        resolvedAdGuardActive = null;
+        renderTopMenus();
+        activateDefense(baseDomain, false);
+    }
 
     detectExternalAdBlocker((probe) => {
         // 再次确认站点模式未被改为手动关闭
         if (getSiteAdGuardMode(baseDomain) === 'off') {
             adGuardRuntimeStatus = 'manual_off';
             resolvedAdGuardActive = false;
+            retreatBuiltInAdGuard();
             renderTopMenus();
             syncAdGuardStateToChildren(false);
             return;
         }
 
         if (probe && probe.detected) {
+            setExternalAdGuardHint(baseDomain, 'on');
             adGuardRuntimeStatus = 'auto_off';
             resolvedAdGuardActive = false;
+            if (builtInAdGuardApplied) {
+                retreatBuiltInAdGuard();
+            }
             renderTopMenus();
             syncAdGuardStateToChildren(false);
             console.log(`[终极防御系统] 检测到外部 AdGuard 已对主站 (${baseDomain}) 开启 (${probe.reason})，已自动关闭本脚本内置 AdGuard 效果以避免冲突。`);
         } else {
+            setExternalAdGuardHint(baseDomain, 'off');
             adGuardRuntimeStatus = 'auto_on';
             resolvedAdGuardActive = true;
-            ensureAdGuardRulesActiveOnTop();
+            ensureAdGuardRulesActiveOnTop(extHint === 'off' && builtInAdGuardApplied);
             syncAdGuardStateToChildren(true);
             renderTopMenus();
             console.log(`[终极防御系统] 未检测到外部 AdGuard 对主站 (${baseDomain}) 生效，已自动开启本脚本内置 AdGuard 规则引擎。`);
@@ -154,6 +171,16 @@ function applyAdGuardDecisionInIframe(active) {
     pendingTopAdGuardActive = Boolean(active);
     if (!hasInjected) return;
     if (active) {
+        // 跨域子框架在 auto 模式下额外探测本框架内外部 AdGuard 是否生效，避免仅放行主站时子框架双重拦截冲突
+        const policyDom = confirmedTopDomain || baseDomain;
+        const isCross = Boolean(confirmedTopDomain) && confirmedTopDomain !== baseDomain;
+        if (isCross && getSiteAdGuardMode(policyDom) === 'auto') {
+            const subProbe = probeExternalAdBlockerSync();
+            if (subProbe && subProbe.detected) {
+                retreatBuiltInAdGuard();
+                return;
+            }
+        }
         const cache = getAdGuardCache();
         if (cache) {
             hotApplyCompiledCache(cache, true);
@@ -161,9 +188,7 @@ function applyAdGuardDecisionInIframe(active) {
             dispatchCoreConfigUpdate({ enableAdGuardNet: true });
         }
     } else {
-        clearAdGuardStyle();
-        builtInAdGuardApplied = false;
-        dispatchCoreConfigUpdate({ enableAdGuardNet: false });
+        retreatBuiltInAdGuard();
     }
 }
 

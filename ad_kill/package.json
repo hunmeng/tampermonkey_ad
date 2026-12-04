@@ -1,6 +1,6 @@
 {
   "name": "ad-kill-userscript",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "private": true,
   "description": "Modular source and zero-dependency builder for ad_kill.js UserScript",
   "scripts": {

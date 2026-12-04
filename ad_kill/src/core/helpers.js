@@ -29,36 +29,57 @@ const eventUpdateConfigName = config && config.eventUpdateConfigName;
 
 let adBlockedSet = new Set(Array.isArray(config && config.adBlockedDomains) ? config.adBlockedDomains : []);
 let adAllowedSet = new Set(Array.isArray(config && config.adAllowedDomains) ? config.adAllowedDomains : []);
+let adImageBlockedSet = new Set(Array.isArray(config && config.adImageBlockedDomains) ? config.adImageBlockedDomains : []);
+let adPopupBlockedSet = new Set(Array.isArray(config && config.adPopupBlockedDomains) ? config.adPopupBlockedDomains : []);
 let hostPathBlocks = (config && config.hostPathBlocks && typeof config.hostPathBlocks === 'object') ? config.hostPathBlocks : {};
-let domainNetBlockDomains = new Set();
-let domainNetAllowDomains = new Set();
-let domainNetBlockPatterns = [];
-let domainNetAllowPatterns = [];
+let imageHostPathBlocks = (config && config.imageHostPathBlocks && typeof config.imageHostPathBlocks === 'object') ? config.imageHostPathBlocks : {};
+let popupHostPathBlocks = (config && config.popupHostPathBlocks && typeof config.popupHostPathBlocks === 'object') ? config.popupHostPathBlocks : {};
 let extCssRules = Array.isArray(config && config.extCssRules) ? config.extCssRules : [];
 
-function loadDomainNetRules(blocks, allows) {
-    domainNetBlockDomains = new Set();
-    domainNetAllowDomains = new Set();
-    domainNetBlockPatterns = [];
-    domainNetAllowPatterns = [];
-    if (Array.isArray(blocks)) {
-        for (let i = 0; i < blocks.length; i++) {
-            const tok = blocks[i];
-            if (typeof tok !== 'string') continue;
-            if (tok.startsWith('d:')) domainNetBlockDomains.add(tok.slice(2));
-            else if (tok.startsWith('p:')) domainNetBlockPatterns.push(tok.slice(2));
-        }
-    }
-    if (Array.isArray(allows)) {
-        for (let i = 0; i < allows.length; i++) {
-            const tok = allows[i];
-            if (typeof tok !== 'string') continue;
-            if (tok.startsWith('d:')) domainNetAllowDomains.add(tok.slice(2));
-            else if (tok.startsWith('p:')) domainNetAllowPatterns.push(tok.slice(2));
-        }
-    }
+function createEmptyScopedBucket() {
+    return { anyDomains: new Set(), thirdDomains: new Set(), patterns: [] };
 }
-loadDomainNetRules(config && config.domainNetBlocks, config && config.domainNetAllows);
+
+let domainNetBlockBucket = createEmptyScopedBucket();
+let domainNetAllowBucket = createEmptyScopedBucket();
+let domainImageBlockBucket = createEmptyScopedBucket();
+let domainPopupBlockBucket = createEmptyScopedBucket();
+
+function parseScopedBucket(tokens) {
+    const bucket = createEmptyScopedBucket();
+    if (!Array.isArray(tokens)) return bucket;
+    for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (typeof tok !== 'string') continue;
+        const colon = tok.indexOf(':');
+        if (colon <= 0) continue;
+        const prefix = tok.slice(0, colon);
+        const val = tok.slice(colon + 1);
+        if (!val) continue;
+        const type = prefix[0];
+        const party = prefix[1] === '3' ? '3p' : (prefix[1] === '1' ? '1p' : 'any');
+        if (type === 'd') {
+            if (party === '3p') bucket.thirdDomains.add(val);
+            else bucket.anyDomains.add(val);
+        } else if (type === 'p' || type === 'e') {
+            bucket.patterns.push({ kind: type, party, val });
+        }
+    }
+    return bucket;
+}
+
+function loadDomainNetRules(blocks, allows, imageBlocks, popupBlocks) {
+    if (blocks !== undefined) domainNetBlockBucket = parseScopedBucket(blocks);
+    if (allows !== undefined) domainNetAllowBucket = parseScopedBucket(allows);
+    if (imageBlocks !== undefined) domainImageBlockBucket = parseScopedBucket(imageBlocks);
+    if (popupBlocks !== undefined) domainPopupBlockBucket = parseScopedBucket(popupBlocks);
+}
+loadDomainNetRules(
+    (config && config.domainNetBlocks) || [],
+    (config && config.domainNetAllows) || [],
+    (config && config.domainImageBlocks) || [],
+    (config && config.domainPopupBlocks) || []
+);
 
 let tempBypassUntil = 0;
 function isBypassedOrInactive() {
@@ -76,7 +97,7 @@ function reportBlock(reason, detailUrl) {
     } catch (e) {}
 }
 
-console.log("[终极防御系统] 核心引擎 v0.4 已在 document-start 阶段原生注入");
+console.log("[终极防御系统] 核心引擎 v0.5 已在 document-start 阶段原生注入");
 
 function compileMatcher(patternStr) {
     if (!patternStr) return null;
@@ -168,68 +189,120 @@ function isCrossDomain(urlStr) {
     }
 }
 
-// 综合判断 URL 是否命中 AdGuard 网络规则（全局域名 + 主域路径 + 当前站 $domain= 定向规则）
-function isAdBlockedUrl(urlStr) {
-    if (!urlStr) return false;
-    if (
-        adBlockedSet.size === 0 &&
-        domainNetBlockDomains.size === 0 &&
-        domainNetBlockPatterns.length === 0 &&
-        Object.keys(hostPathBlocks).length === 0
-    ) {
-        return false;
+function matchesScopedBucket(bucket, suffixes, hostAndPath, pathAndSearch, pathnameLower, isFirstParty, allowFirstPartyDomain) {
+    if (!bucket) return false;
+    const pats = bucket.patterns;
+    for (let i = 0; i < pats.length; i++) {
+        const p = pats[i];
+        if (p.party === '3p' && isFirstParty) continue;
+        if (p.party === '1p' && !isFirstParty) continue;
+        if (p.kind === 'e') {
+            if (pathnameLower.endsWith(p.val) || pathAndSearch.endsWith(p.val)) return true;
+        } else {
+            const hay = p.val.startsWith('/') ? pathAndSearch : hostAndPath;
+            if (matchWildcardPattern(hay, p.val)) return true;
+        }
     }
+    if (bucket.anyDomains.size > 0 || bucket.thirdDomains.size > 0) {
+        for (let i = 0; i < suffixes.length; i++) {
+            const s = suffixes[i];
+            if (!isFirstParty && bucket.thirdDomains.has(s)) return true;
+            if ((allowFirstPartyDomain || !isFirstParty) && bucket.anyDomains.has(s)) return true;
+        }
+    }
+    return false;
+}
+
+function matchesHostPathMap(map, targetBase, hostAndPath) {
+    if (!map) return false;
+    const list = map[targetBase];
+    if (!Array.isArray(list)) return false;
+    for (let i = 0; i < list.length; i++) {
+        if (matchWildcardPattern(hostAndPath, list[i])) return true;
+    }
+    return false;
+}
+
+// 综合判断 URL 是否命中 AdGuard 网络规则（按资源类型分桶：'general' | 'image' | 'popup'）
+// 仅在内置 AdGuard 生效时工作；$image / $popup 专用规则绝不误伤视频流 fetch / XHR / iframe
+function isAdBlockedUrl(urlStr, resourceKind) {
+    if (!urlStr || !enableAdGuardNet) return false;
+    const kind = resourceKind || 'general';
     try {
         const targetUrl = new win.URL(urlStr, win.location.href);
         if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') return false;
         const host = targetUrl.hostname.toLowerCase().replace(/\.$/, '');
-        if (!host) return false;
+        if (!host || ADGUARD_INTERNAL_HOSTS.has(host)) return false;
 
-        const hostAndPath = `${host}${targetUrl.pathname}${targetUrl.search}`.toLowerCase();
-        const pathAndSearch = `${targetUrl.pathname}${targetUrl.search}`.toLowerCase();
-
-        // 1. 当前站定向白名单与全局域名白名单
-        for (let i = 0; i < domainNetAllowPatterns.length; i++) {
-            if (matchWildcardPattern(hostAndPath, domainNetAllowPatterns[i])) return false;
-        }
-
-        const parts = host.split('.');
-        const suffixes = [];
-        if (parts.length >= 2) {
-            for (let i = 0; i <= parts.length - 2; i++) {
-                suffixes.push(parts.slice(i).join('.'));
-            }
-        }
-        for (let i = 0; i < suffixes.length; i++) {
-            if (domainNetAllowDomains.has(suffixes[i]) || adAllowedSet.has(suffixes[i])) {
-                return false;
-            }
-        }
-
-        // 2. 当前站定向路径规则（允许拦截同站广告路径，如 /ads/popunder.js$domain=site.com）
-        for (let i = 0; i < domainNetBlockPatterns.length; i++) {
-            const pat = domainNetBlockPatterns[i];
-            const hay = pat.startsWith('/') ? pathAndSearch : hostAndPath;
-            if (matchWildcardPattern(hay, pat)) return true;
-        }
-
-        // 3. 全局主域+路径规则（如 ||cdn.good.com/ads/banner.js）
+        const pathnameLower = (targetUrl.pathname || '').toLowerCase();
+        const pathAndSearch = `${pathnameLower}${(targetUrl.search || '').toLowerCase()}`;
+        const hostAndPath = `${host}${pathAndSearch}`;
         const targetBase = getDomain(host);
-        const hpList = hostPathBlocks[targetBase];
-        if (Array.isArray(hpList)) {
-            for (let i = 0; i < hpList.length; i++) {
-                if (matchWildcardPattern(hostAndPath, hpList[i])) return true;
+        const isFirstParty = allowedDomains.has(targetBase);
+
+        const suffixes = [];
+        if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+            suffixes.push(host);
+        } else {
+            const parts = host.split('.');
+            if (parts.length >= 2) {
+                for (let i = 0; i <= parts.length - 2; i++) {
+                    suffixes.push(parts.slice(i).join('.'));
+                }
             }
         }
 
-        // 4. 域名级黑名单（永不整域拦截主站与当前框架自身域名）
-        if (allowedDomains.has(targetBase)) return false;
-
+        // 1. 白名单优先（当前站定向 @@ 与全局 @@）
+        if (matchesScopedBucket(domainNetAllowBucket, suffixes, hostAndPath, pathAndSearch, pathnameLower, isFirstParty, true)) {
+            return false;
+        }
         for (let i = 0; i < suffixes.length; i++) {
-            if (domainNetBlockDomains.has(suffixes[i]) || adBlockedSet.has(suffixes[i])) {
+            if (adAllowedSet.has(suffixes[i])) return false;
+        }
+
+        // 2. 通用桶（对所有资源类型生效）
+        if (matchesScopedBucket(domainNetBlockBucket, suffixes, hostAndPath, pathAndSearch, pathnameLower, isFirstParty, false)) {
+            return true;
+        }
+        if (matchesHostPathMap(hostPathBlocks, targetBase, hostAndPath)) {
+            return true;
+        }
+        if (!isFirstParty && adBlockedSet.size > 0) {
+            for (let i = 0; i < suffixes.length; i++) {
+                if (adBlockedSet.has(suffixes[i])) return true;
+            }
+        }
+
+        // 3. 图片专用桶（$image 规则：仅拦截 <img> 与广告图链接，永不干扰视频流与播放器 XHR/fetch）
+        if (kind === 'image') {
+            if (matchesScopedBucket(domainImageBlockBucket, suffixes, hostAndPath, pathAndSearch, pathnameLower, isFirstParty, false)) {
                 return true;
             }
+            if (matchesHostPathMap(imageHostPathBlocks, targetBase, hostAndPath)) {
+                return true;
+            }
+            if (!isFirstParty && adImageBlockedSet.size > 0) {
+                for (let i = 0; i < suffixes.length; i++) {
+                    if (adImageBlockedSet.has(suffixes[i])) return true;
+                }
+            }
         }
+
+        // 4. 弹窗专用桶（$popup 规则：仅拦截 window.open / 点击重定向 / 广告横幅 <a>，永不干扰视频流）
+        if (kind === 'popup') {
+            if (matchesScopedBucket(domainPopupBlockBucket, suffixes, hostAndPath, pathAndSearch, pathnameLower, isFirstParty, false)) {
+                return true;
+            }
+            if (matchesHostPathMap(popupHostPathBlocks, targetBase, hostAndPath)) {
+                return true;
+            }
+            if (!isFirstParty && adPopupBlockedSet.size > 0) {
+                for (let i = 0; i < suffixes.length; i++) {
+                    if (adPopupBlockedSet.has(suffixes[i])) return true;
+                }
+            }
+        }
+
         return false;
     } catch (e) {
         return false;

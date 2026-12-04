@@ -29,8 +29,13 @@ function evaluateProceduralOps(el, ops) {
             if (!cur.querySelectorAll) return null;
             let matchedChild = false;
             try {
-                const kids = cur.querySelectorAll(step.childBase || '*');
-                const lim = Math.min(kids.length, 60);
+                let childSel = (step.childBase || '*').trim();
+                // 浏览器 element.querySelectorAll 要求以 > / + / ~ 开头的相对选择器前置 :scope
+                if (/^[>+~]/.test(childSel)) {
+                    childSel = `:scope ${childSel}`;
+                }
+                const kids = cur.querySelectorAll(childSel);
+                const lim = Math.min(kids.length, 300);
                 for (let k = 0; k < lim; k++) {
                     if (evaluateProceduralOps(kids[k], step.childOps)) {
                         matchedChild = true;
@@ -59,7 +64,7 @@ function runExtCssSweep() {
         } catch (e) {
             continue;
         }
-        const limit = Math.min(candidates.length, 200);
+        const limit = Math.min(candidates.length, 1500);
         for (let j = 0; j < limit; j++) {
             const el = candidates[j];
             if (!el || el.__adKillExtHidden) continue;
@@ -98,6 +103,16 @@ function scheduleExtCssSweep() {
     }, 220);
 }
 
+function restoreExtHiddenElements() {
+    for (let i = 0; i < extHiddenElements.length; i++) {
+        try {
+            extHiddenElements[i].style.removeProperty('display');
+            extHiddenElements[i].__adKillExtHidden = false;
+        } catch (e) {}
+    }
+    extHiddenElements.length = 0;
+}
+
 // 监听来自油猴沙盒的动态配置更新与临时放行事件
 if (eventUpdateConfigName) {
     win.addEventListener(eventUpdateConfigName, function(event) {
@@ -106,15 +121,10 @@ if (eventUpdateConfigName) {
             if (!patch || typeof patch !== 'object') return;
             if (typeof patch.paused === 'boolean') {
                 defenseActive = !patch.paused;
-                if (patch.paused) {
-                    for (let i = 0; i < extHiddenElements.length; i++) {
-                        try {
-                            extHiddenElements[i].style.removeProperty('display');
-                            extHiddenElements[i].__adKillExtHidden = false;
-                        } catch (e) {}
-                    }
-                    extHiddenElements.length = 0;
-                }
+                if (patch.paused) restoreExtHiddenElements();
+            }
+            if (patch.clearExtHidden) {
+                restoreExtHiddenElements();
             }
             if (typeof patch.topBaseDomain === 'string') {
                 topBaseDomain = patch.topBaseDomain;
@@ -135,11 +145,33 @@ if (eventUpdateConfigName) {
             if (Array.isArray(patch.adAllowedDomains)) {
                 adAllowedSet = new Set(patch.adAllowedDomains);
             }
+            if (Array.isArray(patch.adImageBlockedDomains)) {
+                adImageBlockedSet = new Set(patch.adImageBlockedDomains);
+            }
+            if (Array.isArray(patch.adPopupBlockedDomains)) {
+                adPopupBlockedSet = new Set(patch.adPopupBlockedDomains);
+            }
             if (patch.hostPathBlocks && typeof patch.hostPathBlocks === 'object') {
                 hostPathBlocks = patch.hostPathBlocks;
             }
-            if (Array.isArray(patch.domainNetBlocks) || Array.isArray(patch.domainNetAllows)) {
-                loadDomainNetRules(patch.domainNetBlocks, patch.domainNetAllows);
+            if (patch.imageHostPathBlocks && typeof patch.imageHostPathBlocks === 'object') {
+                imageHostPathBlocks = patch.imageHostPathBlocks;
+            }
+            if (patch.popupHostPathBlocks && typeof patch.popupHostPathBlocks === 'object') {
+                popupHostPathBlocks = patch.popupHostPathBlocks;
+            }
+            if (
+                Array.isArray(patch.domainNetBlocks) ||
+                Array.isArray(patch.domainNetAllows) ||
+                Array.isArray(patch.domainImageBlocks) ||
+                Array.isArray(patch.domainPopupBlocks)
+            ) {
+                loadDomainNetRules(
+                    patch.domainNetBlocks,
+                    patch.domainNetAllows,
+                    patch.domainImageBlocks,
+                    patch.domainPopupBlocks
+                );
             }
             if (Array.isArray(patch.scriptlets)) {
                 executeScriptletList(patch.scriptlets);
@@ -149,7 +181,7 @@ if (eventUpdateConfigName) {
                 scheduleExtCssSweep();
             }
             if (patch.sweepNow && typeof sweepStaticAdNodes === 'function') {
-                sweepStaticAdNodes();
+                sweepStaticAdNodes(false);
             }
         } catch (e) {}
     });

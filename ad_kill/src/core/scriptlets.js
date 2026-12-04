@@ -1,8 +1,56 @@
-// AdGuard Top 12 Scriptlets 原生执行引擎
+// AdGuard 高频 Scriptlets 原生执行引擎（支持 16 种核心脚本小片）
 const ABORT_MAGIC = `__ad_kill_abort_${Math.random().toString(36).slice(2)}__`;
 const preventWindowOpenPatterns = [];
+const preventFetchRules = [];
+const preventXhrRules = [];
+const preventElementSrcRules = [];
+const adjustTimeoutRules = [];
+const adjustIntervalRules = [];
 const executedScriptletKeys = new Set();
 let abortErrorSilenced = false;
+
+function parsePropsToMatchSpec(spec) {
+    if (!spec || spec === '*') return null;
+    const str = String(spec).trim();
+    if (!str) return null;
+    // 兼容 AdGuard prevent-fetch/xhr 的 'url:pattern method:GET' 与纯模式写法
+    const urlTokenMatch = str.match(/(?:^|\s)url:(\S+)/i);
+    if (urlTokenMatch) {
+        return compileMatcher(urlTokenMatch[1]);
+    }
+    if (/\s(?:method|body|mode|credentials|headers):/i.test(str)) {
+        const firstTok = str.split(/\s+/)[0];
+        return firstTok ? compileMatcher(firstTok) : null;
+    }
+    return compileMatcher(str);
+}
+
+function matchesPreventFetchScriptlet(url) {
+    if (preventFetchRules.length === 0 || !url) return false;
+    for (let i = 0; i < preventFetchRules.length; i++) {
+        if (preventFetchRules[i](url)) return true;
+    }
+    return false;
+}
+
+function matchesPreventXhrScriptlet(url) {
+    if (preventXhrRules.length === 0 || !url) return false;
+    for (let i = 0; i < preventXhrRules.length; i++) {
+        if (preventXhrRules[i](url)) return true;
+    }
+    return false;
+}
+
+function matchesElementSrcScriptlet(tagName, url) {
+    if (preventElementSrcRules.length === 0 || !url) return false;
+    const upper = String(tagName || '').toUpperCase();
+    for (let i = 0; i < preventElementSrcRules.length; i++) {
+        const r = preventElementSrcRules[i];
+        if (r.tag && r.tag !== '*' && r.tag !== upper) continue;
+        if (r.match && r.match(url)) return true;
+    }
+    return false;
+}
 
 function ensureAbortErrorSilenced() {
     if (abortErrorSilenced) return;
@@ -153,7 +201,7 @@ function ensureTimeoutPatched() {
     try {
         const origSetTimeout = win.setTimeout;
         win.setTimeout = function(cb, delay) {
-            if (!isBypassedOrInactive() && timeoutRules.length > 0 && cb) {
+            if (!isBypassedOrInactive() && cb && (timeoutRules.length > 0 || adjustTimeoutRules.length > 0)) {
                 const cbStr = typeof cb === 'function' ? String(cb) : String(cb || '');
                 const dNum = Number(delay) || 0;
                 for (let i = 0; i < timeoutRules.length; i++) {
@@ -163,6 +211,14 @@ function ensureTimeoutPatched() {
                     console.warn('[终极防御系统] Scriptlet prevent-setTimeout 拦截');
                     reportBlock('scriptlet_timeout', cbStr.slice(0, 80));
                     return origSetTimeout.call(win, function() {}, delay);
+                }
+                for (let i = 0; i < adjustTimeoutRules.length; i++) {
+                    const r = adjustTimeoutRules[i];
+                    if (r.cbMatch && !r.cbMatch(cbStr)) continue;
+                    if (r.delayMatch && !r.delayMatch(dNum)) continue;
+                    const args = Array.prototype.slice.call(arguments);
+                    args[1] = Math.max(0, Math.round(dNum * r.boost));
+                    return origSetTimeout.apply(this, args);
                 }
             }
             return origSetTimeout.apply(this, arguments);
@@ -178,7 +234,7 @@ function ensureIntervalPatched() {
     try {
         const origSetInterval = win.setInterval;
         win.setInterval = function(cb, delay) {
-            if (!isBypassedOrInactive() && intervalRules.length > 0 && cb) {
+            if (!isBypassedOrInactive() && cb && (intervalRules.length > 0 || adjustIntervalRules.length > 0)) {
                 const cbStr = typeof cb === 'function' ? String(cb) : String(cb || '');
                 const dNum = Number(delay) || 0;
                 for (let i = 0; i < intervalRules.length; i++) {
@@ -188,6 +244,14 @@ function ensureIntervalPatched() {
                     console.warn('[终极防御系统] Scriptlet prevent-setInterval 拦截');
                     reportBlock('scriptlet_interval', cbStr.slice(0, 80));
                     return origSetInterval.call(win, function() {}, 86400000);
+                }
+                for (let i = 0; i < adjustIntervalRules.length; i++) {
+                    const r = adjustIntervalRules[i];
+                    if (r.cbMatch && !r.cbMatch(cbStr)) continue;
+                    if (r.delayMatch && !r.delayMatch(dNum)) continue;
+                    const args = Array.prototype.slice.call(arguments);
+                    args[1] = Math.max(10, Math.round(dNum * r.boost));
+                    return origSetInterval.apply(this, args);
                 }
             }
             return origSetInterval.apply(this, arguments);
@@ -320,7 +384,7 @@ function executeScriptlet(entry) {
     if (executedScriptletKeys.has(sig)) return;
     executedScriptletKeys.add(sig);
 
-    const [name, arg0, arg1] = entry;
+    const [name, arg0, arg1, arg2] = entry;
     try {
         if (name === 'abort-on-property-read' && arg0) {
             hookPropertyChain(win, arg0, (obj, prop) => {
@@ -398,6 +462,38 @@ function executeScriptlet(entry) {
                 delayMatch: compileDelayMatcher(arg1)
             });
             ensureIntervalPatched();
+        } else if (name === 'adjust-setTimeout' && arg0 && arg0 !== '*') {
+            const boostNum = parseFloat(arg2);
+            const boost = (!isNaN(boostNum) && boostNum > 0) ? boostNum : 0.05;
+            adjustTimeoutRules.push({
+                cbMatch: compileMatcher(arg0),
+                delayMatch: compileDelayMatcher(arg1),
+                boost
+            });
+            ensureTimeoutPatched();
+        } else if (name === 'adjust-setInterval' && arg0 && arg0 !== '*') {
+            const boostNum = parseFloat(arg2);
+            const boost = (!isNaN(boostNum) && boostNum > 0) ? boostNum : 0.05;
+            adjustIntervalRules.push({
+                cbMatch: compileMatcher(arg0),
+                delayMatch: compileDelayMatcher(arg1),
+                boost
+            });
+            ensureIntervalPatched();
+        } else if (name === 'prevent-fetch' && arg0 && arg0 !== '*') {
+            const m = parsePropsToMatchSpec(arg0);
+            if (m) preventFetchRules.push(m);
+        } else if (name === 'prevent-xhr' && arg0 && arg0 !== '*') {
+            const m = parsePropsToMatchSpec(arg0);
+            if (m) preventXhrRules.push(m);
+        } else if (name === 'prevent-element-src-loading' && arg0 && arg1) {
+            const m = compileMatcher(arg1);
+            if (m) {
+                preventElementSrcRules.push({
+                    tag: String(arg0).trim().toUpperCase(),
+                    match: m
+                });
+            }
         } else if (name === 'prevent-window-open') {
             const pat = arg0 ? compileMatcher(arg0) : () => true;
             if (pat) preventWindowOpenPatterns.push(pat);

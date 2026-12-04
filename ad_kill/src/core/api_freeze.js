@@ -25,7 +25,7 @@ const hijackedOpen = function(url, target, features) {
         }
     }
 
-    if (isCrossDomain(targetUrl) || isAdBlockedUrl(targetUrl)) {
+    if (isCrossDomain(targetUrl) || isAdBlockedUrl(targetUrl, 'popup')) {
         console.warn(`[终极防御系统] 成功物理隔离跨站/广告弹窗 -> ${targetUrl}`);
         reportBlock('window_open_cross', targetUrl);
         return createFakeWindowProxy();
@@ -77,6 +77,8 @@ function freezeIframeElement(iframeEl) {
 
 function patchElementSrcSetter(proto, tagLabel) {
     if (!proto) return;
+    const kind = tagLabel === 'img' ? 'image' : 'general';
+    const upperTag = tagLabel.toUpperCase();
     try {
         const desc = Object.getOwnPropertyDescriptor(proto, 'src');
         if (desc && typeof desc.set === 'function' && desc.configurable) {
@@ -85,7 +87,12 @@ function patchElementSrcSetter(proto, tagLabel) {
                 enumerable: desc.enumerable,
                 get: desc.get,
                 set: function(val) {
-                    if (!isBypassedOrInactive() && typeof val === 'string' && isAdBlockedUrl(val)) {
+                    if (
+                        enableAdGuardNet &&
+                        !isBypassedOrInactive() &&
+                        typeof val === 'string' &&
+                        (isAdBlockedUrl(val, kind) || matchesElementSrcScriptlet(upperTag, val))
+                    ) {
                         console.warn(`[终极防御系统] AdGuard 规则拦截动态 ${tagLabel}.src -> ${val}`);
                         reportBlock('adguard_src', val);
                         return;
@@ -151,14 +158,21 @@ function ensureAdGuardNetHooksPatched() {
                     enableAdGuardNet &&
                     !isBypassedOrInactive() &&
                     typeof name === 'string' &&
-                    name.toLowerCase() === 'src' &&
-                    (this.tagName === 'SCRIPT' || this.tagName === 'IFRAME' || this.tagName === 'IMG') &&
-                    typeof value === 'string' &&
-                    isAdBlockedUrl(value)
+                    typeof value === 'string'
                 ) {
-                    console.warn(`[终极防御系统] AdGuard 规则拦截 ${this.tagName} setAttribute(src) -> ${value}`);
-                    reportBlock('adguard_attr_src', value);
-                    return;
+                    const lowerName = name.toLowerCase();
+                    const tag = this.tagName;
+                    if (
+                        (lowerName === 'src' && (tag === 'SCRIPT' || tag === 'IFRAME' || tag === 'IMG')) ||
+                        (lowerName === 'href' && tag === 'LINK')
+                    ) {
+                        const kind = tag === 'IMG' ? 'image' : 'general';
+                        if (isAdBlockedUrl(value, kind) || matchesElementSrcScriptlet(tag, value)) {
+                            console.warn(`[终极防御系统] AdGuard 规则拦截 ${tag} setAttribute(${lowerName}) -> ${value}`);
+                            reportBlock('adguard_attr_src', value);
+                            return;
+                        }
+                    }
                 }
                 return origSetAttr.apply(this, arguments);
             };
@@ -172,10 +186,20 @@ function ensureAdGuardNetHooksPatched() {
             win.fetch = function(input, init) {
                 if (enableAdGuardNet && !isBypassedOrInactive()) {
                     const reqUrl = typeof input === 'string' ? input : (input && input.url);
-                    if (reqUrl && isAdBlockedUrl(reqUrl)) {
-                        console.warn(`[终极防御系统] AdGuard 规则拦截 fetch -> ${reqUrl}`);
-                        reportBlock('adguard_fetch', reqUrl);
-                        return Promise.reject(new win.TypeError('Blocked by ad_kill AdGuard filter'));
+                    if (reqUrl) {
+                        if (matchesPreventFetchScriptlet(reqUrl, init)) {
+                            console.warn(`[终极防御系统] Scriptlet prevent-fetch 拦截 -> ${reqUrl}`);
+                            reportBlock('scriptlet_fetch', reqUrl);
+                            if (typeof win.Response === 'function') {
+                                return win.Promise.resolve(new win.Response('', { status: 200, statusText: 'OK' }));
+                            }
+                            return win.Promise.resolve({ ok: true, status: 200, text: () => win.Promise.resolve(''), json: () => win.Promise.resolve({}) });
+                        }
+                        if (isAdBlockedUrl(reqUrl, 'general')) {
+                            console.warn(`[终极防御系统] AdGuard 规则拦截 fetch -> ${reqUrl}`);
+                            reportBlock('adguard_fetch', reqUrl);
+                            return win.Promise.reject(new win.TypeError('Blocked by ad_kill AdGuard filter'));
+                        }
                     }
                 }
                 return origFetch.apply(this, arguments);
@@ -189,20 +213,42 @@ function ensureAdGuardNetHooksPatched() {
             const origXhrOpen = xhrProto.open;
             const origXhrSend = xhrProto.send;
             xhrProto.open = function(method, url) {
-                this.__adKillBlockedUrl = (enableAdGuardNet && !isBypassedOrInactive() && typeof url === 'string' && isAdBlockedUrl(url))
-                    ? url
-                    : '';
+                this.__adKillBlockedUrl = '';
+                this.__adKillPreventXhrUrl = '';
+                if (enableAdGuardNet && !isBypassedOrInactive() && typeof url === 'string') {
+                    if (matchesPreventXhrScriptlet(url, method)) {
+                        this.__adKillPreventXhrUrl = url;
+                    } else if (isAdBlockedUrl(url, 'general')) {
+                        this.__adKillBlockedUrl = url;
+                    }
+                }
                 return origXhrOpen.apply(this, arguments);
             };
             xhrProto.send = function() {
-                if (enableAdGuardNet && this.__adKillBlockedUrl && !isBypassedOrInactive()) {
-                    const blockedUrl = this.__adKillBlockedUrl;
-                    console.warn(`[终极防御系统] AdGuard 规则拦截 XHR -> ${blockedUrl}`);
-                    reportBlock('adguard_xhr', blockedUrl);
-                    try {
-                        if (typeof this.onerror === 'function') this.onerror(new win.Event('error'));
-                    } catch (e) {}
-                    return;
+                if (enableAdGuardNet && !isBypassedOrInactive()) {
+                    if (this.__adKillPreventXhrUrl) {
+                        const blockedUrl = this.__adKillPreventXhrUrl;
+                        console.warn(`[终极防御系统] Scriptlet prevent-xhr 拦截 -> ${blockedUrl}`);
+                        reportBlock('scriptlet_xhr', blockedUrl);
+                        try {
+                            Object.defineProperty(this, 'readyState', { configurable: true, value: 4 });
+                            Object.defineProperty(this, 'status', { configurable: true, value: 200 });
+                            Object.defineProperty(this, 'responseText', { configurable: true, value: '' });
+                            Object.defineProperty(this, 'response', { configurable: true, value: '' });
+                        } catch (e) {}
+                        try { if (typeof this.onreadystatechange === 'function') this.onreadystatechange(new win.Event('readystatechange')); } catch (e) {}
+                        try { if (typeof this.onload === 'function') this.onload(new win.Event('load')); } catch (e) {}
+                        return;
+                    }
+                    if (this.__adKillBlockedUrl) {
+                        const blockedUrl = this.__adKillBlockedUrl;
+                        console.warn(`[终极防御系统] AdGuard 规则拦截 XHR -> ${blockedUrl}`);
+                        reportBlock('adguard_xhr', blockedUrl);
+                        try {
+                            if (typeof this.onerror === 'function') this.onerror(new win.Event('error'));
+                        } catch (e) {}
+                        return;
+                    }
                 }
                 return origXhrSend.apply(this, arguments);
             };
@@ -213,7 +259,7 @@ function ensureAdGuardNetHooksPatched() {
         if (win.navigator && typeof win.navigator.sendBeacon === 'function') {
             const origBeacon = win.navigator.sendBeacon.bind(win.navigator);
             win.navigator.sendBeacon = function(url, data) {
-                if (enableAdGuardNet && !isBypassedOrInactive() && typeof url === 'string' && isAdBlockedUrl(url)) {
+                if (enableAdGuardNet && !isBypassedOrInactive() && typeof url === 'string' && isAdBlockedUrl(url, 'general')) {
                     console.warn(`[终极防御系统] AdGuard 规则拦截 sendBeacon -> ${url}`);
                     reportBlock('adguard_beacon', url);
                     return true;
@@ -241,7 +287,7 @@ try {
                 const isDownload = Boolean(this.hasAttribute && this.hasAttribute('download'));
                 const isHttpLike = /^https?:/i.test(href);
                 const isGhostPopup = !isDownload && isHttpLike && (target === '_blank' || !target) && !doc.contains(this);
-                const isCrossClick = isCrossDomain(href) || isAdBlockedUrl(href);
+                const isCrossClick = isCrossDomain(href) || isAdBlockedUrl(href, 'popup');
                 const isSubframeBlank = isCrossOriginSubframe && target === '_blank';
 
                 if (isGhostPopup || isCrossClick || isSubframeBlank) {

@@ -114,6 +114,7 @@ function createFakeEl({
     classes = [],
     children = [],
     parentElement = null,
+    shadowRoot = null,
     hasProtectedDescendant = false,
     onRectRead = null
 } = {}) {
@@ -135,6 +136,7 @@ function createFakeEl({
         href,
         src,
         parentElement,
+        shadowRoot,
         __computedStyle: {
             display: 'block',
             visibility: 'visible',
@@ -167,7 +169,12 @@ function createFakeEl({
         remove() {
             this.removed = true;
             this.isConnected = false;
+            if (this.parentElement && Array.isArray(this.parentElement.__children)) {
+                const idx = this.parentElement.__children.indexOf(this);
+                if (idx >= 0) this.parentElement.__children.splice(idx, 1);
+            }
         },
+        __children: children,
         closest(sel) {
             let cur = this;
             while (cur) {
@@ -179,11 +186,18 @@ function createFakeEl({
         },
         querySelector(sel) {
             if (hasProtectedDescendant && sel.includes('video')) return { tagName: 'VIDEO' };
+            if (sel.includes('img') && children.some(c => c.tagName === 'IMG' && !c.removed)) {
+                return children.find(c => c.tagName === 'IMG' && !c.removed);
+            }
             return null;
         },
         querySelectorAll(sel) {
-            const parts = sel.split(',').map(s => s.trim().toLowerCase());
-            return children.filter(c => {
+            if (/^\s*[>+~]/.test(sel)) {
+                throw new SyntaxError(`Invalid relative selector without :scope: ${sel}`);
+            }
+            const normalizedSel = sel.replace(/^\s*:scope\s*>\s*/, '');
+            const parts = normalizedSel.split(',').map(s => s.trim().toLowerCase());
+            return children.filter(c => !c.removed).filter(c => {
                 const tag = c.tagName.toLowerCase();
                 return parts.some(p => {
                     if (p === '*' || p === tag) return true;
@@ -369,7 +383,19 @@ function createFrameEnv({
         getComputedStyle(node) {
             computedStyleCalls++;
             // Simulate external AdGuard extension hiding cosmetic bait elements when enabled on this site
-            if (externalAdGuardActive && node && (node.id === '__ad_kill_bait_en__' || node.id === '__ad_kill_bait_cn__')) {
+            if (externalAdGuardActive && node && (node.id === '__ad_kill_bait_en__' || node.id === '__ad_kill_bait_dbl__' || node.id === '__ad_kill_bait_cn__')) {
+                return {
+                    display: 'none', visibility: 'visible', pointerEvents: 'auto',
+                    position: 'fixed', zIndex: 'auto', opacity: '1',
+                    backgroundColor: 'transparent', backgroundImage: 'none',
+                    getPropertyValue(p) { return this[p] || ''; }
+                };
+            }
+            // Simulate own injected CSS hiding bait ONLY if our own style is NOT disabled during probe!
+            if (
+                node && node.id === '__ad_kill_bait_en__' &&
+                addedStyles.some(s => !s.removed && !s.disabled && !(s.sheet && s.sheet.disabled) && s.css.includes('.adsbygoogle'))
+            ) {
                 return {
                     display: 'none', visibility: 'visible', pointerEvents: 'auto',
                     position: 'fixed', zIndex: 'auto', opacity: '1',
@@ -513,7 +539,13 @@ function createFrameEnv({
         GM_deleteValue: storage.GM_deleteValue,
         GM_listValues: storage.GM_listValues,
         GM_addStyle(css) {
-            const el = { css, removed: false, remove() { this.removed = true; } };
+            const el = {
+                css,
+                disabled: false,
+                sheet: { disabled: false },
+                removed: false,
+                remove() { this.removed = true; }
+            };
             addedStyles.push(el);
             return el;
         },
@@ -608,13 +640,15 @@ async function runTests() {
         console.log('PASS Test 1: Disabled site has zero AdGuard / hook overhead');
     }
 
-    // Test 2: Auto-detects external AdGuard OFF -> automatically fetches 4 filters to v4 cache & cleans legacy caches
+    // Test 2: Auto-detects external AdGuard OFF -> automatically fetches 4 filters to v5 cache & cleans legacy caches
     {
         const storage = createStorage({
             'defense_enabled_mainsite.com': true,
             'adguard_compiled_cache_v1': { old: 1 },
             'adguard_compiled_cache_v2': { old: 2 },
-            'adguard_compiled_cache_v3': { old: 3 }
+            'adguard_compiled_cache_v3': { old: 3 },
+            'adguard_compiled_cache_v4': { old: 4 },
+            'adguard_last_fetch_attempt': Date.now() // Legacy cooldown MUST NOT block fresh v5 fetch!
         });
         const top = createFrameEnv({
             href: 'https://www.mainsite.com/v/1',
@@ -627,13 +661,17 @@ async function runTests() {
         assert.strictEqual(storage.store['adguard_compiled_cache_v1'], undefined);
         assert.strictEqual(storage.store['adguard_compiled_cache_v2'], undefined);
         assert.strictEqual(storage.store['adguard_compiled_cache_v3'], undefined);
-        assert(storage.store['adguard_compiled_cache_v4'], 'Saved compiled v4 cache');
-        assert(!storage.store['adguard_compiled_cache_v4'].blockedDomains.includes('video-stream-host.net'), '$popup rule MUST NOT block video streams');
+        assert.strictEqual(storage.store['adguard_compiled_cache_v4'], undefined);
+        assert.strictEqual(storage.store['adguard_last_fetch_attempt'], undefined);
+        assert(storage.store['adguard_compiled_cache_v5'], 'Saved compiled v5 cache');
+        assert(!storage.store['adguard_compiled_cache_v5'].blockedDomains.includes('video-stream-host.net'), '$popup rule MUST NOT enter general blockedDomains');
+        assert(storage.store['adguard_compiled_cache_v5'].popupBlockedDomains.includes('video-stream-host.net'), '$popup rule routed to popupBlockedDomains');
+        assert.strictEqual(storage.store['adguard_ext_hint_mainsite.com'], 'off', 'Cached external AdGuard OFF hint for 0ms next load');
         const css = top.addedStyles[top.addedStyles.length - 1].css;
         assert(css.includes('.app-download-bar'), 'Annoyances filter (14_optimized) applied');
         assert(css.includes('.adsbygoogle'), 'English filter (2_optimized) applied');
         assert.match(top.getMenus()[3].title, /自动开启/, 'Menu reflects auto-enabled status');
-        console.log('PASS Test 2: External AdGuard OFF -> auto-enables built-in AdGuard, fetches 4 filters to v4 cache');
+        console.log('PASS Test 2: External AdGuard OFF -> auto-enables built-in AdGuard, fetches 4 filters to v5 cache');
     }
 
     // Test 3: Wildcard TLD (javbus.*) + Top 12 Scriptlets + #@%# subdomain exception (using per-site 'on' for 0ms document-start)
@@ -1014,7 +1052,7 @@ async function runTests() {
         const storageSc = createStorage({
             'defense_adguard_mode_javbus.tv': 'on',
             'defense_enabled_javbus.tv': true,
-            'adguard_compiled_cache_v4': {
+            'adguard_compiled_cache_v5': {
                 updatedAt: Date.now(),
                 stats: {},
                 domainScriptlets: {
@@ -1043,7 +1081,7 @@ async function runTests() {
             'defense_adguard_mode_javbus.tv': 'on',
             'adguard_scriptlets_enabled': false,
             'defense_enabled_javbus.tv': true,
-            'adguard_compiled_cache_v4': {
+            'adguard_compiled_cache_v5': {
                 updatedAt: Date.now(),
                 stats: {},
                 domainHide: { 'javbus.*': ['.ad-x'] },
@@ -1057,7 +1095,195 @@ async function runTests() {
         console.log('PASS Test 7: External AdGuard auto-detect, per-domain manual off isolation, iframe sync & anti-conflict fixes verified');
     }
 
-    console.log('ALL 7 COMPREHENSIVE V0.4.2 TEST SUITES PASSED!');
+    // Test 8: v0.5.0 video-page ad-blocking & coexistence upgrades
+    // - CSS selectors containing `;` inside `[style="...;..."]`
+    // - Resource-typed `$image` / `$popup` / `$redirect=noopjs` / `.gif|$image,third-party,domain=...` / IP host rules
+    // - Full-page static sweep beyond 200 nodes + lazy `data-src` + empty `<a>` wrapper collapse
+    // - `:scope` fix for `#?#.row:has(> a:contains(...))`
+    // - Shadow DOM overlay protection
+    // - 0ms cached-hint document-start + self-healing retreat when external AdGuard re-enabled + cross-origin iframe probe
+    // - New scriptlets: prevent-fetch, prevent-xhr, prevent-element-src-loading, adjust-setTimeout
+    {
+        const V5_RULES = `
+! v0.5.0 Real-World Video Site Rules
+videosite.com##div[style="height:160px; max-width:100%; width:945px;"]
+videosite.com#?#.content > div:not([class]):has(> [style="display: flex; justify-content: space-between; width: 100%;"])
+videosite.com#?#.row:has(> a:contains(/^AD$/))
+||banner-img-cdn.com^$third-party,image
+||videosite.com/fc/$image
+||popup-promo.biz^$popup
+||redirect-ad.net^$script,redirect=noopjs
+||192.151.218.66^$third-party
+.gif|$image,third-party,domain=videosite.com
+videosite.com#%#//scriptlet('prevent-fetch', 'url:/api/get_banner_ads')
+videosite.com#%#//scriptlet('prevent-xhr', '/api/xhr_ads')
+videosite.com#%#//scriptlet('prevent-element-src-loading', 'script', 'evil_loader.js')
+videosite.com#%#//scriptlet('adjust-setTimeout', 'countdownTimer', '1000', '0.1')
+##.adsbygoogle
+`;
+        const v5Http = {
+            'https://filters.adtidy.org/extension/chromium/filters/224.txt': V5_RULES,
+            'https://filters.adtidy.org/extension/chromium/filters/2_optimized.txt': '##.adsbygoogle',
+            'https://filters.adtidy.org/extension/chromium/filters/19.txt': '',
+            'https://filters.adtidy.org/extension/chromium/filters/14_optimized.txt': ''
+        };
+        const storage = createStorage({ 'defense_enabled_videosite.com': true });
+
+        // First load warms v5 cache & records adguard_ext_hint_videosite.com = 'off'
+        const firstVisit = createFrameEnv({
+            href: 'https://www.videosite.com/v/1',
+            isTop: true,
+            storage,
+            httpMap: v5Http,
+            externalAdGuardActive: false
+        });
+        await new Promise(r => setTimeout(r, 200));
+        assert.strictEqual(storage.store['adguard_ext_hint_videosite.com'], 'off');
+
+        // Build a realistic video page: 250 normal links ABOVE the video + ads BELOW the video at index > 250!
+        const aboveLinks = Array.from({ length: 250 }, (_, i) =>
+            createFakeEl({ tagName: 'A', href: `https://www.videosite.com/v/${i}`, textContent: `Video ${i}` })
+        );
+        const belowLazyAdImg = createFakeEl({
+            tagName: 'IMG',
+            attributes: { 'data-src': 'https://banner-img-cdn.com/below_video.webp' }
+        });
+        const belowAdAnchorWrap = createFakeEl({
+            tagName: 'A',
+            href: 'https://www.videosite.com/go/1',
+            textContent: '',
+            children: [belowLazyAdImg]
+        });
+        const belowSameDomImgAd = createFakeEl({
+            tagName: 'IMG',
+            src: 'https://www.videosite.com/fc/ad1.jpg'
+        });
+        const belowThirdPartyGif = createFakeEl({
+            tagName: 'IMG',
+            src: 'https://othercdn.xyz/promo.gif'
+        });
+        const sameDomainNormalGif = createFakeEl({
+            tagName: 'IMG',
+            src: 'https://www.videosite.com/static/loading.gif'
+        });
+        const belowPopupBannerLink = createFakeEl({
+            tagName: 'A',
+            href: 'https://popup-promo.biz/click',
+            textContent: '免费看片'
+        });
+        const scopedAdBadge = createFakeEl({ tagName: 'A', textContent: 'AD' });
+        const scopedAdRow = createFakeEl({ tagName: 'DIV', classes: ['row'], children: [scopedAdBadge] });
+
+        // Visit #2: Cached hint === 'off' -> 0ms document-start activation!
+        const secondVisit = createFrameEnv({
+            href: 'https://www.videosite.com/v/2',
+            isTop: true,
+            storage,
+            httpMap: v5Http,
+            bodyElements: [
+                ...aboveLinks,
+                belowAdAnchorWrap,
+                belowSameDomImgAd,
+                belowThirdPartyGif,
+                sameDomainNormalGif,
+                belowPopupBannerLink,
+                scopedAdRow
+            ],
+            externalAdGuardActive: false
+        });
+
+        // 8a: 0ms CSS applied immediately at document-start including `;` attribute selectors!
+        assert.strictEqual(secondVisit.addedStyles.length, 1, '0ms document-start CSS applied via cached hint');
+        assert(secondVisit.addedStyles[0].css.includes('div[style="height:160px; max-width:100%; width:945px;"]'), 'CSS with ; inside [style="..."] preserved');
+        assert(secondVisit.addedStyles[0].css.includes('[style="display: flex; justify-content: space-between; width: 100%;"]'), '#?# :has(> [style="...;..."]) promoted to native CSS');
+
+        // 8b: Resource-typed isolation!
+        // $image-only rule MUST NOT block fetch/XHR, MUST block <img>!
+        const fetchImgDomOk = await secondVisit.pageWin.fetch('https://banner-img-cdn.com/stream.m3u8');
+        assert.strictEqual(fetchImgDomOk.ok, true, '$image-only rule NEVER blocks fetch/video stream');
+        // $popup-only rule MUST NOT block fetch/XHR, MUST block window.open & <a> banner!
+        const fetchPopupDomOk = await secondVisit.pageWin.fetch('https://popup-promo.biz/video.m3u8');
+        assert.strictEqual(fetchPopupDomOk.ok, true, '$popup-only rule NEVER blocks fetch/video stream');
+        // $redirect=noopjs & IP rule DO block fetch!
+        let redirectBlocked = false;
+        try { await secondVisit.pageWin.fetch('https://redirect-ad.net/a.js'); } catch (e) { redirectBlocked = true; }
+        assert.strictEqual(redirectBlocked, true, '$redirect=noopjs blocked fetch');
+        let ipBlocked = false;
+        try { await secondVisit.pageWin.fetch('https://192.151.218.66/ad.js'); } catch (e) { ipBlocked = true; }
+        assert.strictEqual(ipBlocked, true, 'IP host rule blocked fetch');
+
+        // 8c: New scriptlets (prevent-fetch, prevent-xhr, prevent-element-src-loading, adjust-setTimeout)!
+        const pfRes = await secondVisit.pageWin.fetch('https://www.videosite.com/api/get_banner_ads?p=1');
+        assert.strictEqual(pfRes.status, 200, 'prevent-fetch returned synthetic 200 response');
+        assert.strictEqual(secondVisit.fetchCalls.length, 2, 'prevent-fetch did not reach real network');
+        const xhr = new secondVisit.pageWin.XMLHttpRequest();
+        let xhrLoaded = false;
+        xhr.onload = () => { xhrLoaded = true; };
+        xhr.open('GET', 'https://www.videosite.com/api/xhr_ads');
+        xhr.send();
+        assert.strictEqual(xhrLoaded, true, 'prevent-xhr fired synthetic onload');
+        assert.strictEqual(secondVisit.xhrSentUrls.length, 0, 'prevent-xhr never hit network');
+        const fakeScript = Object.create(secondVisit.pageWin.HTMLScriptElement.prototype);
+        fakeScript.src = 'https://www.videosite.com/js/evil_loader.js';
+        assert.strictEqual(fakeScript.__src, undefined, 'prevent-element-src-loading blocked matching script src');
+        secondVisit.pageWin.setTimeout(function countdownTimer() {}, 1000);
+        assert.strictEqual(secondVisit.timerCalls[secondVisit.timerCalls.length - 1].delay, 100, 'adjust-setTimeout boosted 1000ms -> 100ms');
+
+        // 8d: Full-page sweep past 200 elements + lazy data-src + empty <a> collapse + .gif| 3p vs 1p + :scope > fix!
+        secondVisit.fireDOMContentLoaded();
+        assert.strictEqual(belowLazyAdImg.removed, true, 'Lazy data-src ad image past index 250 removed');
+        assert.strictEqual(belowAdAnchorWrap.__inlineStyles.display, 'none', 'Empty parent <a> wrapper collapsed');
+        assert.strictEqual(belowSameDomImgAd.removed, true, '||videosite.com/fc/$image removed same-domain ad image');
+        assert.strictEqual(belowThirdPartyGif.removed, true, '.gif|$image,third-party removed third-party GIF');
+        assert.strictEqual(sameDomainNormalGif.removed, false, '.gif|$image,third-party preserved same-domain GIF');
+        assert.strictEqual(belowPopupBannerLink.__inlineStyles.display, 'none', '$popup banner link past index 250 hidden');
+        assert.strictEqual(scopedAdRow.__inlineStyles.display, 'none', ':scope > fix matched #?#.row:has(> a:contains(/^AD$/))');
+
+        // 8e: Self-probe check does NOT false-detect own CSS (after 200ms style still active!)
+        await new Promise(r => setTimeout(r, 200));
+        assert.strictEqual(secondVisit.addedStyles[0].removed, false, 'Own CSS temporarily disabled during probe -> no false self-detection');
+        assert.strictEqual(storage.store['adguard_ext_hint_videosite.com'], 'off');
+
+        // 8f: Shadow DOM host overlay protected (AdGuard Assistant picker)
+        const shadowOverlay = createFakeEl({
+            tagName: 'DIV',
+            shadowRoot: {},
+            style: { position: 'fixed', zIndex: '2147483647', backgroundColor: 'transparent' }
+        });
+        secondVisit.triggerMutation([{ type: 'childList', addedNodes: [shadowOverlay] }]);
+        await new Promise(r => setTimeout(r, 200));
+        assert.strictEqual(shadowOverlay.removed, false, 'Shadow DOM host overlay protected');
+
+        // 8g: Cross-origin iframe with external AdGuard active yields even when top has external AdGuard OFF!
+        const crossIframeWithExtAg = createFrameEnv({
+            href: 'https://player.othercdn.xyz/e/1',
+            isTop: false,
+            topWindow: secondVisit.win,
+            ancestorOrigins: ['https://www.videosite.com'],
+            storage,
+            externalAdGuardActive: true
+        });
+        await new Promise(r => setTimeout(r, 60));
+        assert.strictEqual(crossIframeWithExtAg.addedStyles.length, 0, 'Cross-origin iframe detected external AdGuard ON and yielded');
+
+        // 8h: Self-healing retreat! User turns external AdGuard BACK ON for videosite.com -> cached hint auto-retreats cleanly!
+        const thirdVisitWithExtOn = createFrameEnv({
+            href: 'https://www.videosite.com/v/3',
+            isTop: true,
+            storage,
+            httpMap: v5Http,
+            bodyElements: [belowPopupBannerLink],
+            externalAdGuardActive: true
+        });
+        await new Promise(r => setTimeout(r, 200));
+        assert.strictEqual(thirdVisitWithExtOn.addedStyles[0].removed, true, 'Retreated built-in CSS when external AdGuard turned back ON');
+        assert.strictEqual(storage.store['adguard_ext_hint_videosite.com'], 'on', 'Updated cached hint to ON');
+        assert.match(thirdVisitWithExtOn.getMenus()[3].title, /自动关闭（外部 AdGuard 已开启）/);
+
+        console.log('PASS Test 8: v0.5.0 CSS semicolons, $image/$popup buckets, >200 sweep, :scope, ShadowDOM, 0ms hint & self-healing retreat verified');
+    }
+
+    console.log('ALL 8 COMPREHENSIVE V0.5.0 TEST SUITES PASSED!');
 }
 
 runTests().catch(err => {

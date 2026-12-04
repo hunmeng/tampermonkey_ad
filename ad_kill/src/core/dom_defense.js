@@ -18,6 +18,8 @@ function isTransparentBg(bg) {
 const SAFE_OVERLAY_HINT_RE = /adguard|ag-assistant|player|video|plyr|vjs-|jw-|dplayer|artplayer|xgplayer|ckplayer|controls|subtitle|danmaku|captcha|turnstile|recaptcha|hcaptcha|modal|dialog/i;
 
 function isProtectedUiElement(node) {
+    // 保护挂载了 Shadow DOM 的容器（如外部 AdGuard 元素选框/助手或现代播放器控制壳）
+    if (node.shadowRoot) return true;
     const idStr = typeof node.id === 'string' ? node.id : '';
     const clsStr = typeof node.className === 'string' ? node.className : '';
     if ((idStr && SAFE_OVERLAY_HINT_RE.test(idStr)) || (clsStr && SAFE_OVERLAY_HINT_RE.test(clsStr))) {
@@ -80,12 +82,54 @@ function checkMetaRefresh(metaNode) {
     }
 }
 
+function hideAdElementReversibly(el) {
+    if (!el || el.__adKillExtHidden) return false;
+    el.__adKillExtHidden = true;
+    try {
+        if (el.style && el.style.setProperty) {
+            el.style.setProperty('display', 'none', 'important');
+        } else if (el.style) {
+            el.style.display = 'none';
+        } else {
+            el.remove();
+            return true;
+        }
+        extHiddenElements.push(el);
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+function getImgCandidateUrls(node) {
+    const out = [];
+    const directSrc = (node.getAttribute && node.getAttribute('src')) || node.src || '';
+    if (directSrc) out.push(directSrc);
+    if (node.getAttribute) {
+        const lazyAttrs = ['data-src', 'data-original', 'data-lazy-src'];
+        for (let i = 0; i < lazyAttrs.length; i++) {
+            const v = node.getAttribute(lazyAttrs[i]);
+            if (v && !out.includes(v)) out.push(v);
+        }
+    }
+    return out;
+}
+
+function collapseEmptyAdAnchorWrapper(parentEl) {
+    if (!parentEl || parentEl.tagName !== 'A' || parentEl.__adKillExtHidden) return;
+    if (parentEl.querySelector && parentEl.querySelector('video, audio, input, textarea, img')) return;
+    const textLen = (parentEl.textContent || '').trim().length;
+    if (textLen <= 20) {
+        hideAdElementReversibly(parentEl);
+    }
+}
+
 function checkAdResourceNode(node) {
-    if (!node || isBypassedOrInactive()) return false;
+    if (!node || !enableAdGuardNet || isBypassedOrInactive()) return false;
     const tag = node.tagName;
-    if (tag === 'SCRIPT' || tag === 'IFRAME' || tag === 'IMG') {
+    if (tag === 'SCRIPT' || tag === 'IFRAME') {
         const src = (node.getAttribute && node.getAttribute('src')) || node.src || '';
-        if (src && isAdBlockedUrl(src)) {
+        if (src && (isAdBlockedUrl(src, 'general') || matchesElementSrcScriptlet(tag, src))) {
             console.warn(`[终极防御系统] AdGuard 规则移除广告 ${tag} -> ${src}`);
             node.remove();
             reportBlock('adguard_dom_el', src);
@@ -93,27 +137,33 @@ function checkAdResourceNode(node) {
         }
         return false;
     }
-    // 清扫指向广告域名的静态图片横幅链接
+    if (tag === 'IMG') {
+        const urls = getImgCandidateUrls(node);
+        for (let i = 0; i < urls.length; i++) {
+            const u = urls[i];
+            if (isAdBlockedUrl(u, 'image') || matchesElementSrcScriptlet('IMG', u)) {
+                const parentEl = node.parentElement;
+                console.warn(`[终极防御系统] AdGuard 规则移除广告 IMG -> ${u}`);
+                node.remove();
+                collapseEmptyAdAnchorWrapper(parentEl);
+                reportBlock('adguard_dom_img', u);
+                return true;
+            }
+        }
+        return false;
+    }
+    // 清扫指向广告/弹窗域名的静态图片横幅链接
     if (tag === 'A' && !node.__adKillExtHidden) {
         const href = node.href || (node.getAttribute && node.getAttribute('href')) || '';
-        if (href && isAdBlockedUrl(href)) {
+        if (href && isAdBlockedUrl(href, 'popup')) {
             if (node.querySelector && node.querySelector('video, audio, input, textarea')) return false;
             const textLen = (node.textContent || '').trim().length;
-            if (textLen <= 40) {
-                node.__adKillExtHidden = true;
-                try {
-                    if (node.style && node.style.setProperty) {
-                        node.style.setProperty('display', 'none', 'important');
-                    } else if (node.style) {
-                        node.style.display = 'none';
-                    } else {
-                        node.remove();
-                    }
-                    extHiddenElements.push(node);
+            if (textLen <= 50) {
+                if (hideAdElementReversibly(node)) {
                     console.warn(`[终极防御系统] AdGuard 规则隐藏广告横幅链接 -> ${href}`);
                     reportBlock('adguard_ad_link', href);
                     return true;
-                } catch (e) {}
+                }
             }
         }
     }
@@ -193,8 +243,8 @@ function handleAddedNodeFast(root) {
         const metas = root.querySelectorAll('meta[http-equiv]');
         for (let i = 0; i < metas.length; i++) checkMetaRefresh(metas[i]);
 
-        const resources = root.querySelectorAll('script[src], iframe, img[src], a[href]');
-        const resLimit = Math.min(resources.length, 50);
+        const resources = root.querySelectorAll('script[src], iframe, img[src], img[data-src], img[data-original], img[data-lazy-src], a[href]');
+        const resLimit = Math.min(resources.length, 400);
         for (let i = 0; i < resLimit; i++) {
             const r = resources[i];
             if (!checkAdResourceNode(r) && r.tagName === 'IFRAME') {
@@ -203,34 +253,48 @@ function handleAddedNodeFast(root) {
         }
 
         const candidates = root.querySelectorAll('a, div, ins');
-        const candLimit = Math.min(candidates.length, 40);
+        const candLimit = Math.min(candidates.length, 80);
         for (let i = 0; i < candLimit; i++) {
             enqueueOverlayCandidate(candidates[i]);
         }
     }
 }
 
-// DOM 就绪或热激活 AdGuard 规则后补扫存量静态广告（meta / iframe / img / 广告横幅链接 / 遮罩 / 扩展 CSS / remove-attr）
-function sweepStaticAdNodes() {
+let delayedSweepTimer = null;
+function scheduleDelayedAdSweep() {
+    if (!enableAdGuardNet || delayedSweepTimer !== null) return;
+    delayedSweepTimer = nativeSetTimeout(() => {
+        delayedSweepTimer = null;
+        sweepStaticAdNodes(true);
+    }, 900);
+}
+
+// DOM 就绪或热激活 AdGuard 规则后全页清扫静态与延迟渲染广告（不再 200 节点截断，完整覆盖视频下方广告区）
+function sweepStaticAdNodes(isFollowUp) {
     if (isBypassedOrInactive()) return;
     if (doc.head) {
         const metas = doc.head.querySelectorAll('meta[http-equiv]');
         for (let i = 0; i < metas.length; i++) checkMetaRefresh(metas[i]);
     }
     if (doc.body && doc.body.querySelectorAll) {
-        const adNodes = doc.body.querySelectorAll('iframe[src], img[src], a[href]');
-        const adLim = Math.min(adNodes.length, 200);
-        for (let i = 0; i < adLim; i++) {
-            checkAdResourceNode(adNodes[i]);
+        if (enableAdGuardNet) {
+            const adNodes = doc.body.querySelectorAll('iframe[src], img[src], img[data-src], img[data-original], img[data-lazy-src], a[href]');
+            const adLim = Math.min(adNodes.length, 3000);
+            for (let i = 0; i < adLim; i++) {
+                checkAdResourceNode(adNodes[i]);
+            }
         }
         const candidates = doc.body.querySelectorAll('a, div, ins');
-        const lim = Math.min(candidates.length, 100);
+        const lim = Math.min(candidates.length, 300);
         for (let i = 0; i < lim; i++) {
             enqueueOverlayCandidate(candidates[i]);
         }
     }
     runExtCssSweep();
     runDomCleanupScriptlets();
+    if (!isFollowUp && enableAdGuardNet) {
+        scheduleDelayedAdSweep();
+    }
 }
 
 try {
@@ -242,8 +306,11 @@ try {
             if (mutation.type === 'attributes') {
                 const target = mutation.target;
                 if (!target || target.nodeType !== win.Node.ELEMENT_NODE) continue;
+                const attrName = mutation.attributeName;
                 if (target.tagName === 'META') {
                     checkMetaRefresh(target);
+                } else if (attrName === 'src' || attrName === 'href' || attrName === 'data-src') {
+                    checkAdResourceNode(target);
                 } else if (OVERLAY_CANDIDATE_TAGS.has(target.tagName)) {
                     enqueueOverlayCandidate(target);
                 }
@@ -265,7 +332,7 @@ try {
                 childList: true,
                 subtree: true,
                 attributes: true,
-                attributeFilter: ['style', 'class', 'content']
+                attributeFilter: ['style', 'class', 'content', 'src', 'href', 'data-src']
             });
         } else {
             win.requestAnimationFrame(startObserver);
@@ -273,7 +340,7 @@ try {
     };
     startObserver();
 
-    doc.addEventListener('DOMContentLoaded', sweepStaticAdNodes, { once: true });
+    doc.addEventListener('DOMContentLoaded', () => sweepStaticAdNodes(false), { once: true });
 } catch (e) {}
 
 // --- 4. 全局点击事件极度净化 ---
@@ -289,7 +356,7 @@ doc.addEventListener('click', function(event) {
         const href = target.href || '';
         const linkTarget = target.getAttribute ? target.getAttribute('target') : '';
 
-        if (isCrossDomain(href) || isAdBlockedUrl(href)) {
+        if (isCrossDomain(href) || isAdBlockedUrl(href, 'popup')) {
             event.preventDefault();
             event.stopPropagation();
             console.warn(`[终极防御系统] 拦截到跨站/广告点击重定向 -> ${href}`);
@@ -316,7 +383,7 @@ doc.addEventListener('submit', function(event) {
     const target = event.target;
     if (target && target.tagName === 'FORM') {
         const action = target.action || win.location.href;
-        if (isCrossDomain(action) || isAdBlockedUrl(action)) {
+        if (isCrossDomain(action) || isAdBlockedUrl(action, 'popup')) {
             event.preventDefault();
             event.stopPropagation();
             console.warn(`[终极防御系统] 拦截到跨站表单提交重定向 -> ${action}`);
@@ -333,7 +400,7 @@ try {
             if (!event || !event.cancelable || event.downloadRequest) return;
             if (event.navigationType !== 'push' && event.navigationType !== 'replace') return;
             const destUrl = event.destination && event.destination.url;
-            if (destUrl && (isCrossDomain(destUrl) || isAdBlockedUrl(destUrl))) {
+            if (destUrl && (isCrossDomain(destUrl) || isAdBlockedUrl(destUrl, 'popup'))) {
                 event.preventDefault();
                 console.warn(`[终极防御系统] 拦截到跨站页面强跳(Navigation API) -> ${destUrl}`);
                 reportBlock('navigation_redirect', destUrl);

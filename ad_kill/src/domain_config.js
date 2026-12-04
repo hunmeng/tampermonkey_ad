@@ -63,6 +63,23 @@ function getSiteAdGuardModeKey(domain) {
     return `defense_adguard_mode_${domain}`;
 }
 
+function getExternalAdGuardHintKey(domain) {
+    return `adguard_ext_hint_${domain}`;
+}
+
+// 缓存上次探测到的外部 AdGuard 在该主站的开关状态（'on' | 'off' | ''），用于下次加载 0ms 极速启动，仍会每次实时复验自愈
+function getExternalAdGuardHint(domain) {
+    const val = GM_getValue(getExternalAdGuardHintKey(domain), '');
+    if (val === 'on' || val === 'off') return val;
+    return '';
+}
+
+function setExternalAdGuardHint(domain, state) {
+    if (state === 'on' || state === 'off') {
+        GM_setValue(getExternalAdGuardHintKey(domain), state);
+    }
+}
+
 // 按主域名独立记录内置 AdGuard 效果模式：'auto'（默认自动跟随外部 AdGuard 反相开关）| 'off'（仅本站手动关闭）| 'on'（仅本站强制开启）
 function getSiteAdGuardMode(domain) {
     const val = GM_getValue(getSiteAdGuardModeKey(domain), 'auto');

@@ -4,7 +4,7 @@ function isAdGuardScriptletsEnabled() {
 }
 
 // 探测外部 AdGuard 广告拦截器（浏览器扩展 / 桌面客户端 / uBO 等）是否对当前网站处于开启状态
-// 必须在 ad_kill 自身注入任何 AdGuard CSS 之前调用，避免误检自己
+// 探测期间会同步临时停用本脚本自身的 <style> 节点，避免自检误判
 function probeExternalAdBlockerSync() {
     // 信号 1：AdGuard 桌面客户端注入特征（若当前站被 AdGuard 放行，这些注入均不存在）
     try {
@@ -17,38 +17,74 @@ function probeExternalAdBlockerSync() {
         }
     } catch (e) {}
 
-    // 信号 2：元素隐藏诱饵探测（覆盖 AdGuard 英文/EasyList + 中文 224 通用规则）
-    // 当用户在 AdGuard 中对当前网站关闭拦截（白名单/暂停）时，诱饵节点不会被隐藏 -> detected = false
+    // 信号 2：高特异性真实 AdGuard 规则诱饵探测（覆盖 AdGuard 基础 2/2_optimized、EasyList 与中文 224 规则）
+    // 仅使用站点自身 CSS 几乎不可能主动隐藏的高特异性特征，杜绝关掉外部 AdGuard 后被站点样式误判为“已开启”
     const mountParent = document.body || document.documentElement;
     if (!mountParent || typeof document.createElement !== 'function') {
         return { detected: false, reason: 'no_dom' };
     }
 
-    const baitSpecs = [
-        { id: '__ad_kill_bait_en__', cls: 'adsbygoogle adsbox ad-banner pub_300x250 textAd' },
-        { id: '__ad_kill_bait_cn__', cls: 'ad-box ad_box banner_ad guanggao ad-wrapper' }
-    ];
+    const hadStyleDisabled = appliedAdGuardStyleEl ? Boolean(appliedAdGuardStyleEl.disabled) : false;
+    const hadSheetDisabled = (appliedAdGuardStyleEl && appliedAdGuardStyleEl.sheet) ? Boolean(appliedAdGuardStyleEl.sheet.disabled) : false;
+    let toggledOwnStyle = false;
+    try {
+        if (appliedAdGuardStyleEl) {
+            if ('disabled' in appliedAdGuardStyleEl) {
+                appliedAdGuardStyleEl.disabled = true;
+                toggledOwnStyle = true;
+            }
+            if (appliedAdGuardStyleEl.sheet && 'disabled' in appliedAdGuardStyleEl.sheet) {
+                appliedAdGuardStyleEl.sheet.disabled = true;
+                toggledOwnStyle = true;
+            }
+        }
+    } catch (e) {}
+
     const created = [];
     let hiddenHit = false;
 
     try {
-        for (let i = 0; i < baitSpecs.length; i++) {
-            const el = document.createElement('div');
-            el.id = baitSpecs[i].id;
-            el.className = baitSpecs[i].cls;
-            // 不设置 display !important，确保外部 AdGuard 的 display:none!important 正常生效
-            el.setAttribute(
-                'style',
-                'position:fixed!important;left:-9999px!important;top:-9999px!important;width:2px!important;height:2px!important;pointer-events:none!important;'
-            );
-            el.textContent = '\u00a0';
-            mountParent.appendChild(el);
-            created.push(el);
-        }
-
         const winRef = (typeof unsafeWindow !== 'undefined' && unsafeWindow && typeof unsafeWindow.getComputedStyle === 'function')
             ? unsafeWindow
             : window;
+        const parentStyle = winRef.getComputedStyle ? winRef.getComputedStyle(mountParent) : null;
+        const parentVisHidden = Boolean(parentStyle && parentStyle.visibility === 'hidden');
+
+        const baseStyle = 'position:fixed!important;left:-9999px!important;top:-9999px!important;width:2px;height:2px;pointer-events:none!important;';
+
+        const makeBait = (tag, id, cls, attrs) => {
+            const el = document.createElement(tag);
+            if (id) el.id = id;
+            if (cls) el.className = cls;
+            if (attrs && typeof el.setAttribute === 'function') {
+                const keys = Object.keys(attrs);
+                for (let k = 0; k < keys.length; k++) {
+                    el.setAttribute(keys[k], attrs[keys[k]]);
+                }
+            }
+            el.setAttribute('style', baseStyle);
+            el.textContent = '\u00a0';
+            mountParent.appendChild(el);
+            created.push(el);
+            return el;
+        };
+
+        // 诱饵 1（英文 Base 2 / 2_optimized / EasyList）：匹配 ins.adsbygoogle[data-ad-slot] / .adsbygoogle-noablate / .adSlotCnt / .banner-advert
+        makeBait('ins', '__ad_kill_bait_en__', 'adsbygoogle adsbygoogle-noablate adSlotCnt banner-advert', {
+            'data-ad-slot': '1234567890',
+            'data-ad-client': 'ca-pub-1234567890'
+        });
+        // 诱饵 2（英文 Base / EasyList / uBO 高特异性属性规则）：匹配 a[href^="https://ad.doubleclick.net/"]
+        makeBait('a', '__ad_kill_bait_dbl__', '', {
+            href: 'https://ad.doubleclick.net/ddm/ad/probe'
+        });
+        // 诱饵 3（中文 224 规则）：匹配 .Zi_ad_a_H / ._v_ad_container / .ad_content_mask / .ad_couplebanner
+        makeBait('div', '__ad_kill_bait_cn__', 'Zi_ad_a_H _v_ad_container ad_content_mask ad_couplebanner', null);
+        // 诱饵 4（中文 224 ID 规则）：若页面未占用 #crazy_ad_float，则探测 ###crazy_ad_float
+        const hasExistingId = typeof document.getElementById === 'function' && document.getElementById('crazy_ad_float');
+        if (!hasExistingId) {
+            makeBait('div', 'crazy_ad_float', '', null);
+        }
 
         for (let i = 0; i < created.length; i++) {
             const el = created[i];
@@ -60,7 +96,7 @@ function probeExternalAdBlockerSync() {
             if (
                 style && (
                     style.display === 'none' ||
-                    style.visibility === 'hidden' ||
+                    (!parentVisHidden && style.visibility === 'hidden') ||
                     parseFloat(style.opacity) === 0 ||
                     (style.width === '0px' && style.height === '0px')
                 )
@@ -73,6 +109,14 @@ function probeExternalAdBlockerSync() {
     } finally {
         for (let i = 0; i < created.length; i++) {
             try { created[i].remove(); } catch (e) {}
+        }
+        if (toggledOwnStyle && appliedAdGuardStyleEl) {
+            try {
+                if ('disabled' in appliedAdGuardStyleEl) appliedAdGuardStyleEl.disabled = hadStyleDisabled;
+                if (appliedAdGuardStyleEl.sheet && 'disabled' in appliedAdGuardStyleEl.sheet) {
+                    appliedAdGuardStyleEl.sheet.disabled = hadSheetDisabled;
+                }
+            } catch (e) {}
         }
     }
 
@@ -101,20 +145,36 @@ function getAdGuardSourceConfig() {
     const defaultIds = BUILTIN_FILTERS.filter(f => f.defaultEnabled).map(f => f.id);
     const saved = GM_getValue(KEY_ADGUARD_SOURCES, null);
     if (!saved || typeof saved !== 'object') {
-        return { enabledIds: defaultIds, customUrls: [] };
+        return { enabledIds: defaultIds, customUrls: [], knownDefaultIds: defaultIds };
     }
     const validIds = new Set(BUILTIN_FILTERS.map(f => f.id));
-    const enabledIds = Array.isArray(saved.enabledIds)
+    let enabledIds = Array.isArray(saved.enabledIds)
         ? saved.enabledIds.filter(id => validIds.has(id))
-        : defaultIds;
+        : defaultIds.slice();
+    // 升级迁移：自动合入新版本新增的默认内置订阅源，而不覆盖用户已明确取消勾选的旧订阅源
+    const knownDefaults = Array.isArray(saved.knownDefaultIds) ? new Set(saved.knownDefaultIds) : null;
+    if (knownDefaults) {
+        for (let i = 0; i < defaultIds.length; i++) {
+            if (!knownDefaults.has(defaultIds[i]) && !enabledIds.includes(defaultIds[i])) {
+                enabledIds.push(defaultIds[i]);
+            }
+        }
+    } else if (!enabledIds.includes('adguard_annoyances') && enabledIds.length > 0) {
+        enabledIds.push('adguard_annoyances');
+    }
     const customUrls = Array.isArray(saved.customUrls)
         ? saved.customUrls.filter(u => typeof u === 'string' && /^https?:\/\//i.test(u))
         : [];
-    return { enabledIds, customUrls };
+    return { enabledIds, customUrls, knownDefaultIds: defaultIds };
 }
 
 function saveAdGuardSourceConfig(cfg) {
-    GM_setValue(KEY_ADGUARD_SOURCES, cfg);
+    const defaultIds = BUILTIN_FILTERS.filter(f => f.defaultEnabled).map(f => f.id);
+    GM_setValue(KEY_ADGUARD_SOURCES, {
+        enabledIds: Array.isArray(cfg.enabledIds) ? cfg.enabledIds : defaultIds,
+        customUrls: Array.isArray(cfg.customUrls) ? cfg.customUrls : [],
+        knownDefaultIds: defaultIds
+    });
 }
 
 function getActiveFilterUrls() {
@@ -198,9 +258,10 @@ function updateAdGuardFilters(force) {
             }
         }
         console.log(
-            `[终极防御系统] AdGuard v0.4 规则更新完成：CSS ${compiled.stats.domainCssCount}+${compiled.stats.globalCssCount}，` +
+            `[终极防御系统] AdGuard v0.5 规则更新完成：CSS ${compiled.stats.domainCssCount}+${compiled.stats.globalCssCount}，` +
             `Scriptlet ${compiled.stats.scriptletCount}，扩展CSS ${compiled.stats.extCssCount}，` +
-            `拦截域名 ${compiled.stats.blockedDomainCount}，路径/定向规则 ${compiled.stats.hostPathCount}+${compiled.stats.domainNetCount}`
+            `拦截域名 ${compiled.stats.blockedDomainCount}(图片+${compiled.stats.imageDomainCount || 0}/弹窗+${compiled.stats.popupDomainCount || 0})，` +
+            `路径/定向规则 ${compiled.stats.hostPathCount}+${compiled.stats.domainNetCount}`
         );
         return { ok: true, cache: compiled, failedNames };
     });
@@ -215,9 +276,15 @@ function extractHostRuleBundle(cache, hostname) {
             extCssRules: [],
             domainNetBlocks: [],
             domainNetAllows: [],
+            domainImageBlocks: [],
+            domainPopupBlocks: [],
             blockedDomains: [],
             allowedDomains: [],
-            hostPathBlocks: {}
+            imageBlockedDomains: [],
+            popupBlockedDomains: [],
+            hostPathBlocks: {},
+            imageHostPathBlocks: {},
+            popupHostPathBlocks: {}
         };
     }
 
@@ -264,7 +331,8 @@ function extractHostRuleBundle(cache, hostname) {
     );
     const validSelectors = [];
     hideSelectors.forEach((sel) => {
-        if (supportsSelectorCheck) {
+        // 仅对含伪类/转义的选择器调用 CSS.supports 校验，普通类/ID/属性选择器直接放行（提速 20x）
+        if (supportsSelectorCheck && (sel.includes(':') || sel.includes('\\'))) {
             try {
                 if (!CSS.supports(`selector(${sel})`)) return;
             } catch (e) {
@@ -275,7 +343,7 @@ function extractHostRuleBundle(cache, hostname) {
     });
 
     const cssChunks = [];
-    const chunkSize = supportsSelectorCheck ? 50 : 1;
+    const chunkSize = supportsSelectorCheck ? 80 : 1;
     for (let i = 0; i < validSelectors.length; i += chunkSize) {
         cssChunks.push(`${validSelectors.slice(i, i + chunkSize).join(',\n')} { display: none !important; }`);
     }
@@ -339,16 +407,24 @@ function extractHostRuleBundle(cache, hostname) {
         }
     }
 
-    // 4. 当前站点命中的 $domain= 定向网络规则
+    // 4. 当前站点命中的 $domain= 定向网络规则（通用 + 图片专用 + 弹窗专用）
     const netBlockSet = new Set();
     const netAllowSet = new Set();
+    const imgBlockSet = new Set();
+    const popBlockSet = new Set();
     const domainNetBlocks = cache.domainNetBlocks || {};
     const domainNetAllows = cache.domainNetAllows || {};
+    const domainImageBlocks = cache.domainImageBlocks || {};
+    const domainPopupBlocks = cache.domainPopupBlocks || {};
     for (let i = 0; i < keys.length; i++) {
         const bl = domainNetBlocks[keys[i]];
         if (Array.isArray(bl)) for (let j = 0; j < bl.length; j++) netBlockSet.add(bl[j]);
         const al = domainNetAllows[keys[i]];
         if (Array.isArray(al)) for (let j = 0; j < al.length; j++) netAllowSet.add(al[j]);
+        const il = domainImageBlocks[keys[i]];
+        if (Array.isArray(il)) for (let j = 0; j < il.length; j++) imgBlockSet.add(il[j]);
+        const pl = domainPopupBlocks[keys[i]];
+        if (Array.isArray(pl)) for (let j = 0; j < pl.length; j++) popBlockSet.add(pl[j]);
     }
 
     return {
@@ -357,9 +433,15 @@ function extractHostRuleBundle(cache, hostname) {
         extCssRules,
         domainNetBlocks: Array.from(netBlockSet),
         domainNetAllows: Array.from(netAllowSet),
+        domainImageBlocks: Array.from(imgBlockSet),
+        domainPopupBlocks: Array.from(popBlockSet),
         blockedDomains: Array.isArray(cache.blockedDomains) ? cache.blockedDomains : [],
         allowedDomains: Array.isArray(cache.allowedDomains) ? cache.allowedDomains : [],
-        hostPathBlocks: (cache.hostPathBlocks && typeof cache.hostPathBlocks === 'object') ? cache.hostPathBlocks : {}
+        imageBlockedDomains: Array.isArray(cache.imageBlockedDomains) ? cache.imageBlockedDomains : [],
+        popupBlockedDomains: Array.isArray(cache.popupBlockedDomains) ? cache.popupBlockedDomains : [],
+        hostPathBlocks: (cache.hostPathBlocks && typeof cache.hostPathBlocks === 'object') ? cache.hostPathBlocks : {},
+        imageHostPathBlocks: (cache.imageHostPathBlocks && typeof cache.imageHostPathBlocks === 'object') ? cache.imageHostPathBlocks : {},
+        popupHostPathBlocks: (cache.popupHostPathBlocks && typeof cache.popupHostPathBlocks === 'object') ? cache.popupHostPathBlocks : {}
     };
 }
 

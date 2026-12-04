@@ -2,6 +2,24 @@
 let hasInjected = false;
 let builtInAdGuardApplied = false;
 
+function buildBundleConfigFields(bundle) {
+    return {
+        adBlockedDomains: bundle ? bundle.blockedDomains : [],
+        adAllowedDomains: bundle ? bundle.allowedDomains : [],
+        adImageBlockedDomains: bundle ? bundle.imageBlockedDomains : [],
+        adPopupBlockedDomains: bundle ? bundle.popupBlockedDomains : [],
+        hostPathBlocks: bundle ? bundle.hostPathBlocks : {},
+        imageHostPathBlocks: bundle ? bundle.imageHostPathBlocks : {},
+        popupHostPathBlocks: bundle ? bundle.popupHostPathBlocks : {},
+        domainNetBlocks: bundle ? bundle.domainNetBlocks : [],
+        domainNetAllows: bundle ? bundle.domainNetAllows : [],
+        domainImageBlocks: bundle ? bundle.domainImageBlocks : [],
+        domainPopupBlocks: bundle ? bundle.domainPopupBlocks : [],
+        scriptlets: bundle ? bundle.scriptlets : [],
+        extCssRules: bundle ? bundle.extCssRules : []
+    };
+}
+
 function activateDefense(topBaseDomain, enableAdGuardNow) {
     const useAdGuard = Boolean(enableAdGuardNow);
     const adGuardCache = useAdGuard ? getAdGuardCache() : null;
@@ -17,13 +35,7 @@ function activateDefense(topBaseDomain, enableAdGuardNow) {
             builtInAdGuardApplied = true;
             patch.enableAdGuardNet = true;
             if (bundle) {
-                patch.adBlockedDomains = bundle.blockedDomains;
-                patch.adAllowedDomains = bundle.allowedDomains;
-                patch.hostPathBlocks = bundle.hostPathBlocks;
-                patch.domainNetBlocks = bundle.domainNetBlocks;
-                patch.domainNetAllows = bundle.domainNetAllows;
-                patch.scriptlets = bundle.scriptlets;
-                patch.extCssRules = bundle.extCssRules;
+                Object.assign(patch, buildBundleConfigFields(bundle));
                 patch.sweepNow = true;
                 if (bundle.cssText && !appliedAdGuardStyleEl) {
                     applyAdGuardCssText(bundle.cssText);
@@ -42,21 +54,14 @@ function activateDefense(topBaseDomain, enableAdGuardNow) {
         }
     }
 
-    const config = {
+    const config = Object.assign({
         topBaseDomain: topBaseDomain || '',
         isCrossOriginSubframe: !isTopFrame && Boolean(topBaseDomain) && topBaseDomain !== baseDomain,
         enableAdGuardNet: useAdGuard,
         eventBlockName: EVT_BLOCK_NOTIFY,
         eventBypassName: EVT_TEMP_BYPASS,
-        eventUpdateConfigName: EVT_UPDATE_CONFIG,
-        adBlockedDomains: bundle ? bundle.blockedDomains : [],
-        adAllowedDomains: bundle ? bundle.allowedDomains : [],
-        hostPathBlocks: bundle ? bundle.hostPathBlocks : {},
-        domainNetBlocks: bundle ? bundle.domainNetBlocks : [],
-        domainNetAllows: bundle ? bundle.domainNetAllows : [],
-        scriptlets: bundle ? bundle.scriptlets : [],
-        extCssRules: bundle ? bundle.extCssRules : []
-    };
+        eventUpdateConfigName: EVT_UPDATE_CONFIG
+    }, buildBundleConfigFields(bundle));
 
     const runInjection = () => {
         if (!document.documentElement) {
@@ -95,24 +100,38 @@ function hotApplyCompiledCache(cache, enableNetAndSweep) {
     if (bundle.cssText) {
         applyAdGuardCssText(bundle.cssText);
     }
-    dispatchCoreConfigUpdate({
+    dispatchCoreConfigUpdate(Object.assign({
         enableAdGuardNet: enableNetAndSweep !== false,
-        adBlockedDomains: bundle.blockedDomains,
-        adAllowedDomains: bundle.allowedDomains,
-        hostPathBlocks: bundle.hostPathBlocks,
-        domainNetBlocks: bundle.domainNetBlocks,
-        domainNetAllows: bundle.domainNetAllows,
-        scriptlets: bundle.scriptlets,
-        extCssRules: bundle.extCssRules,
         sweepNow: enableNetAndSweep !== false
-    });
+    }, buildBundleConfigFields(bundle)));
+}
+
+function retreatBuiltInAdGuard() {
+    clearAdGuardStyle();
+    builtInAdGuardApplied = false;
+    if (hasInjected) {
+        dispatchCoreConfigUpdate({
+            enableAdGuardNet: false,
+            clearExtHidden: true,
+            adBlockedDomains: [],
+            adImageBlockedDomains: [],
+            adPopupBlockedDomains: [],
+            hostPathBlocks: {},
+            imageHostPathBlocks: {},
+            popupHostPathBlocks: {},
+            domainNetBlocks: [],
+            domainImageBlocks: [],
+            domainPopupBlocks: [],
+            extCssRules: []
+        });
+    }
 }
 
 function deactivateSpeculativeDefense() {
     clearAdGuardStyle();
     builtInAdGuardApplied = false;
     if (hasInjected) {
-        dispatchCoreConfigUpdate({ paused: true, enableAdGuardNet: false });
+        dispatchCoreConfigUpdate({ paused: true, enableAdGuardNet: false, clearExtHidden: true });
     }
 }
 
@@ -155,7 +174,8 @@ function formatCacheSummary(cache) {
     const s = cache.stats;
     const total = (s.domainCssCount || 0) + (s.globalCssCount || 0) +
         (s.scriptletCount || 0) + (s.extCssCount || 0) +
-        (s.blockedDomainCount || 0) + (s.domainNetCount || 0) + (s.hostPathCount || 0);
+        (s.blockedDomainCount || 0) + (s.imageDomainCount || 0) + (s.popupDomainCount || 0) +
+        (s.domainNetCount || 0) + (s.hostPathCount || 0);
     return `${total} 条`;
 }
 
@@ -184,7 +204,7 @@ function createTopMenuController(detectedSubframeDomains, getRuntimeStatus) {
             : '尚未拉取';
         const s = (cache && cache.stats) || null;
         const statsStr = s
-            ? `CSS ${s.domainCssCount}+${s.globalCssCount} | Scriptlet ${s.scriptletCount || 0} | 扩展CSS ${s.extCssCount || 0} | 广告域名 ${s.blockedDomainCount} | 路径/定向 ${(s.hostPathCount || 0) + (s.domainNetCount || 0)}`
+            ? `CSS ${s.domainCssCount}+${s.globalCssCount} | Scriptlet ${s.scriptletCount || 0} | 扩展CSS ${s.extCssCount || 0} | 广告域名 ${s.blockedDomainCount}(图+${s.imageDomainCount || 0}/弹+${s.popupDomainCount || 0}) | 路径/定向 ${(s.hostPathCount || 0) + (s.domainNetCount || 0)}`
             : '无缓存';
 
         const statusLabelMap = {
@@ -383,6 +403,10 @@ function createTopMenuController(detectedSubframeDomains, getRuntimeStatus) {
                 if (k.startsWith('defense_enabled_') && GM_getValue(k, false) === false) return true;
                 if (k.startsWith('defense_follow_subframes_') && GM_getValue(k, true) === true) return true;
                 if (k.startsWith('defense_adguard_mode_') && GM_getValue(k, 'auto') === 'auto') return true;
+                if (k.startsWith('adguard_ext_hint_')) {
+                    const dom = k.slice('adguard_ext_hint_'.length);
+                    if (!isSiteEnabled(dom)) return true;
+                }
                 if (k.startsWith('defense_iframe_exempt_')) {
                     const v = GM_getValue(k, []);
                     return !Array.isArray(v) || v.length === 0;
