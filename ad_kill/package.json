@@ -1,0 +1,10 @@
+{
+  "name": "ad-kill-userscript",
+  "version": "0.4.2",
+  "private": true,
+  "description": "Modular source and zero-dependency builder for ad_kill.js UserScript",
+  "scripts": {
+    "build": "node build.js",
+    "test": "node build.js && node test/run.js"
+  }
+}
