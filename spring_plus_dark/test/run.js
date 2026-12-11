@@ -1,0 +1,1372 @@
+#!/usr/bin/env node
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const assert = require('assert');
+
+const builtScriptPath = path.resolve(__dirname, '..', '..', 'spring_plus_dark.js');
+const source = fs.readFileSync(builtScriptPath, 'utf8');
+
+// ============================================================
+// Suite 1: Static Performance & Modular Build Audit
+// ============================================================
+function runStaticAudit() {
+    assert.ok(source.includes('// @match        *://*.spring-plus.net/*'), 'matches spring-plus.net');
+    assert.ok(source.includes('// @match        *://*.south-plus.net/*'), 'matches south-plus.net');
+    assert.ok(source.includes('// [module] constants.js'), 'built bundle contains module banners');
+    assert.ok(source.includes('// [module] turbo/nav.js'), 'built bundle contains turbo/nav.js');
+    assert.ok(source.includes('// [module] settings_modal.js'), 'built bundle contains settings_modal.js');
+    assert.ok(source.includes('// [module] main.js'), 'built bundle contains main.js');
+
+    const codeOnly = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    assert.ok(!codeOnly.includes('MutationObserver'), 'must have ZERO MutationObserver overhead during page load');
+    assert.ok(!codeOnly.includes('getComputedStyle'), 'must have ZERO getComputedStyle calls');
+    assert.ok(!codeOnly.includes('clip-path'), 'must have ZERO GPU clip-path layers');
+    assert.ok(!codeOnly.includes('backdrop-filter'), 'must have ZERO backdrop-filter GPU readbacks');
+    assert.ok(!codeOnly.includes(':has('), 'must have ZERO streaming :has() invalidators');
+    assert.ok(source.length < 220000, `built bundle should stay lean (<220KB), got ${source.length} chars`);
+    console.log(`[PASS] Suite 1: Static performance & modular build audit (${(source.length / 1024).toFixed(1)} KB)`);
+}
+
+// ============================================================
+// Suite 2: 3,000+ Node Benchmark, Empty Moderator Column & Light Mode Restore
+// ============================================================
+function runPerfAndModColumnTests() {
+    class MockNode {
+        constructor(nodeType, nodeValue = '') {
+            this.nodeType = nodeType;
+            this.nodeValue = nodeValue;
+            this.parentNode = null;
+            this.childNodes = [];
+        }
+        get isConnected() {
+            let cur = this;
+            while (cur) {
+                if (cur === doc.documentElement) return true;
+                cur = cur.parentNode;
+            }
+            return false;
+        }
+    }
+
+    class MockStyle {
+        constructor(init = {}) { this._props = {}; Object.assign(this, init); }
+        setProperty(k, v) { this._props[k] = v; }
+        getPropertyValue(k) { return this._props[k] || ''; }
+        removeProperty(k) { delete this._props[k]; }
+    }
+
+    let styleAppendCount = 0;
+    let getComputedStyleCalls = 0;
+
+    class MockElement extends MockNode {
+        constructor(tagName, opts = {}) {
+            super(1);
+            this.tagName = tagName.toUpperCase();
+            this.id = opts.id || '';
+            this.className = opts.className || '';
+            this._attrs = Object.assign({}, opts.attrs || {});
+            if (this.id) this._attrs.id = this.id;
+            this.style = new MockStyle(opts.style || {});
+            if (opts.style && (opts.style.color || opts.style.backgroundColor)) {
+                this._attrs.style = [
+                    opts.style.color ? `color:${opts.style.color}` : '',
+                    opts.style.backgroundColor ? `background-color:${opts.style.backgroundColor}` : ''
+                ].filter(Boolean).join(';');
+            }
+            this._listeners = {};
+            this._text = opts.textContent || '';
+            this.innerHTML = '';
+        }
+        get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
+        get textContent() {
+            if (this._text) return this._text;
+            return this.childNodes.map((c) => (c.nodeType === 3 ? c.nodeValue : c.textContent)).join('');
+        }
+        set textContent(v) { this._text = String(v); }
+        setAttribute(k, v) { this._attrs[k] = String(v); if (k === 'id') this.id = String(v); }
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null; }
+        hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k); }
+        removeAttribute(k) { delete this._attrs[k]; }
+        appendChild(child) {
+            if (child.id === 'sp-dark-mode-style') styleAppendCount++;
+            if (child.parentNode) {
+                const idx = child.parentNode.childNodes.indexOf(child);
+                if (idx >= 0) child.parentNode.childNodes.splice(idx, 1);
+            }
+            child.parentNode = this;
+            this.childNodes.push(child);
+            return child;
+        }
+        remove() {
+            if (this.parentNode) {
+                const idx = this.parentNode.childNodes.indexOf(this);
+                if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
+                this.parentNode = null;
+            }
+        }
+        addEventListener(type, fn) {
+            if (!this._listeners[type]) this._listeners[type] = [];
+            if (!this._listeners[type].includes(fn)) this._listeners[type].push(fn);
+        }
+        dispatchEvent(type, ev = {}) { (this._listeners[type] || []).forEach((fn) => fn(ev)); }
+        matches(sel) {
+            const parts = sel.split(',').map((x) => x.trim());
+            for (const p of parts) {
+                if (p.includes('style*="color"') || p.includes('style*="background"') || p === 'font[color]') {
+                    const st = (this._attrs.style || '').toLowerCase();
+                    if (st.includes('color') || st.includes('background')) return true;
+                    if (this.tagName === 'FONT' && this.hasAttribute('color')) return true;
+                    continue;
+                }
+                if (p === '#content table') { if (this.tagName === 'TABLE' && this.closest('#content')) return true; continue; }
+                if (p === '.t table') { if (this.tagName === 'TABLE' && this.closest('.t')) return true; continue; }
+                if (p === 'tr.tr2') { if (this.tagName === 'TR' && this.className.split(/\s+/).includes('tr2')) return true; continue; }
+                if (p === 'tr.tr3') { if (this.tagName === 'TR' && this.className.split(/\s+/).includes('tr3')) return true; continue; }
+                if (p === '[colspan]') { if (this.hasAttribute('colspan')) return true; continue; }
+                if (p === '[data-sp-orig-colspan]') { if (this.hasAttribute('data-sp-orig-colspan')) return true; continue; }
+                if (p.startsWith('.') && this.className.split(/\s+/).includes(p.slice(1))) return true;
+                if (p.startsWith('#') && this.id === p.slice(1)) return true;
+                if (p.toUpperCase() === this.tagName) return true;
+            }
+            return false;
+        }
+        closest(sel) {
+            let cur = this;
+            while (cur && cur.nodeType === 1) {
+                if (cur.matches(sel)) return cur;
+                cur = cur.parentNode;
+            }
+            return null;
+        }
+        querySelector(sel) { const all = this.querySelectorAll(sel); return all.length ? all[0] : null; }
+        querySelectorAll(sel) {
+            const res = [];
+            const walk = (node) => {
+                for (const c of node.childNodes) {
+                    if (c.nodeType === 1) {
+                        if (sel === '*' || c.matches(sel)) res.push(c);
+                        walk(c);
+                    }
+                }
+            };
+            walk(this);
+            return res;
+        }
+    }
+
+    const gmStore = new Map();
+    const docListeners = {};
+    const doc = {
+        readyState: 'loading',
+        documentElement: new MockElement('html'),
+        head: new MockElement('head'),
+        body: new MockElement('body'),
+        createElement(tag) { return new MockElement(tag); },
+        getElementById(id) {
+            const all = [this.documentElement, ...this.documentElement.querySelectorAll('*')];
+            return all.find((el) => el.id === id) || null;
+        },
+        querySelectorAll(sel) { return this.documentElement.querySelectorAll(sel); },
+        addEventListener(type, fn) { if (!docListeners[type]) docListeners[type] = []; docListeners[type].push(fn); }
+    };
+    doc.documentElement.appendChild(doc.head);
+    doc.documentElement.appendChild(doc.body);
+
+    function buildForumTable(mods) {
+        const wrap = new MockElement('div', { className: 't' });
+        const tbl = new MockElement('table');
+        const tbody = new MockElement('tbody');
+        const trH = new MockElement('tr');
+        const thH = new MockElement('th', { className: 'h', attrs: { colspan: '5' }, textContent: '综合交流' });
+        trH.appendChild(thH);
+        const tr2 = new MockElement('tr', { className: 'tr2' });
+        tr2.appendChild(new MockElement('td', { attrs: { colspan: '2' }, textContent: '版块' }));
+        tr2.appendChild(new MockElement('td', { textContent: '主题/文章' }));
+        tr2.appendChild(new MockElement('td', { textContent: '最后发表' }));
+        tr2.appendChild(new MockElement('td', { textContent: '版主' }));
+        tbody.appendChild(trH);
+        tbody.appendChild(tr2);
+        mods.forEach((m, idx) => {
+            const tr3 = new MockElement('tr', { className: 'tr3' });
+            tr3.appendChild(new MockElement('td', { className: 'icon' }));
+            tr3.appendChild(new MockElement('th', { textContent: `Board ${idx}` }));
+            tr3.appendChild(new MockElement('td', { className: 'f10 e', textContent: '969028 / 6229764' }));
+            tr3.appendChild(new MockElement('th', { textContent: 'Re: test' }));
+            tr3.appendChild(new MockElement('td', { textContent: m }));
+            tbody.appendChild(tr3);
+        });
+        tbl.appendChild(tbody);
+        wrap.appendChild(tbl);
+        return { wrap, tbl, thH };
+    }
+
+    const content = new MockElement('div', { id: 'content' });
+    const emptyModCat = buildForumTable(['', '  \u00a0 ']);
+    const populatedModCat = buildForumTable(['', 'admin_user']);
+    content.appendChild(emptyModCat.wrap);
+    content.appendChild(populatedModCat.wrap);
+    doc.body.appendChild(content);
+
+    for (let i = 0; i < 3000; i++) doc.body.appendChild(new MockElement('td', { className: 'f_one' }));
+
+    const sandbox = {
+        console, setTimeout, clearTimeout, document: doc,
+        window: {
+            localStorage: { getItem: () => null, setItem: () => {} },
+            matchMedia: () => ({ matches: true, addEventListener: () => {} }),
+            getComputedStyle: () => { getComputedStyleCalls++; return {}; },
+            addEventListener: () => {}
+        },
+        GM_getValue: (k, def) => (gmStore.has(k) ? gmStore.get(k) : def),
+        GM_setValue: (k, v) => gmStore.set(k, v),
+        GM_addStyle: () => {},
+        GM_registerMenuCommand: () => 1,
+        GM_unregisterMenuCommand: () => {}
+    };
+
+    vm.createContext(sandbox);
+    vm.runInContext(source, sandbox, { filename: builtScriptPath });
+
+    const t0 = performance.now();
+    doc.readyState = 'interactive';
+    (docListeners.DOMContentLoaded || []).forEach((fn) => fn());
+    const elapsed = performance.now() - t0;
+
+    assert.strictEqual(emptyModCat.tbl.getAttribute('data-sp-empty-mod'), '1', 'empty mod table collapsed');
+    assert.strictEqual(emptyModCat.thH.getAttribute('colspan'), '4', 'colspan adjusted 5 -> 4');
+    assert.strictEqual(populatedModCat.tbl.getAttribute('data-sp-empty-mod'), null, 'populated mod table preserved');
+    assert.strictEqual(populatedModCat.thH.getAttribute('colspan'), '5', 'populated colspan stays 5');
+
+    const fab = doc.getElementById('sp-dark-fab');
+    fab.dispatchEvent('click');
+    assert.strictEqual(emptyModCat.tbl.getAttribute('data-sp-empty-mod'), null, 'light mode restores empty mod column');
+    assert.strictEqual(emptyModCat.thH.getAttribute('colspan'), '5', 'light mode restores colspan back to 5');
+
+    assert.strictEqual(getComputedStyleCalls, 0, 'ZERO getComputedStyle calls');
+    assert.strictEqual(styleAppendCount, 1, 'style appended ONCE');
+
+    const css = doc.getElementById('sp-dark-mode-style').textContent;
+    assert.ok(css.includes('pages ul li.pagesone'), 'modern pagination pagesone CSS present');
+    assert.ok(css.includes('table[data-sp-empty-mod="1"]'), 'empty moderator collapse CSS present');
+    assert.ok(css.includes('table#ajaxtable tr.tr3 a.s8'), 'thread category tag pill CSS present');
+    assert.ok(css.includes('#set-side-wrap'), 'profile.php/message.php frame-0 dark CSS present');
+    assert.ok(css.includes('.quote+blockquote'), 'fused .quote + .blockquote paid/quote card CSS present');
+
+    console.log(`[PASS] Suite 2: 3,000+ node benchmark (${elapsed.toFixed(2)}ms) & empty mod column collapse`);
+}
+
+// ============================================================
+// Suite 3: Announcement / Pinned Threads Collapse, Persistence & Page 2+
+// ============================================================
+function runCollapsePersistenceTests() {
+    const gmStore = new Map();
+    const localStore = new Map();
+
+    function runSimulatedPage(urlStr, pageOpts = {}) {
+        class MockNode {
+            constructor(nodeType, nodeValue = '') {
+                this.nodeType = nodeType;
+                this.nodeValue = nodeValue;
+                this.parentNode = null;
+                this.childNodes = [];
+            }
+            get isConnected() {
+                let cur = this;
+                while (cur) {
+                    if (cur === doc.documentElement) return true;
+                    cur = cur.parentNode;
+                }
+                return false;
+            }
+        }
+        class MockStyle {
+            constructor(init = {}) { this._props = {}; Object.assign(this, init); }
+            setProperty(k, v) { this._props[k] = v; }
+            getPropertyValue(k) { return this._props[k] || ''; }
+            removeProperty(k) { delete this._props[k]; }
+        }
+        class MockElement extends MockNode {
+            constructor(tagName, opts = {}) {
+                super(1);
+                this.tagName = tagName.toUpperCase();
+                this.id = opts.id || '';
+                this.className = opts.className || '';
+                this._attrs = Object.assign({}, opts.attrs || {});
+                if (this.id) this._attrs.id = this.id;
+                this.style = new MockStyle(opts.style || {});
+                this._listeners = {};
+                this._text = opts.textContent || '';
+                this._innerHTML = '';
+                this.classList = {
+                    contains: (c) => this.className.split(/\s+/).filter(Boolean).includes(c),
+                    add: (c) => { if (!this.classList.contains(c)) this.className = (this.className + ' ' + c).trim(); }
+                };
+            }
+            get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
+            get textContent() {
+                if (this._text) return this._text;
+                return this.childNodes.map((c) => (c.nodeType === 3 ? c.nodeValue : c.textContent)).join('');
+            }
+            set textContent(v) { this._text = String(v); }
+            get innerHTML() { return this._innerHTML; }
+            set innerHTML(v) {
+                this._innerHTML = String(v);
+                if (this._innerHTML.includes('sp-pin-bar-title-text')) {
+                    this.childNodes = [];
+                    const wrap = new MockElement('div', { className: 'sp-pin-bar-inner' });
+                    const tWrap = new MockElement('span', { className: 'sp-pin-bar-title' });
+                    tWrap.appendChild(new MockElement('span', { className: 'sp-pin-bar-title-text' }));
+                    tWrap.appendChild(new MockElement('span', { className: 'sp-pin-bar-badge' }));
+                    wrap.appendChild(tWrap);
+                    wrap.appendChild(new MockElement('span', { className: 'sp-pin-bar-action' }));
+                    this.appendChild(wrap);
+                }
+            }
+            setAttribute(k, v) { this._attrs[k] = String(v); if (k === 'id') this.id = String(v); }
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null; }
+            hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k); }
+            removeAttribute(k) { delete this._attrs[k]; }
+            appendChild(child) {
+                if (child.parentNode) {
+                    const idx = child.parentNode.childNodes.indexOf(child);
+                    if (idx >= 0) child.parentNode.childNodes.splice(idx, 1);
+                }
+                child.parentNode = this;
+                this.childNodes.push(child);
+                return child;
+            }
+            insertBefore(newNode, refNode) {
+                if (newNode.parentNode) {
+                    const oldIdx = newNode.parentNode.childNodes.indexOf(newNode);
+                    if (oldIdx >= 0) newNode.parentNode.childNodes.splice(oldIdx, 1);
+                }
+                const idx = this.childNodes.indexOf(refNode);
+                newNode.parentNode = this;
+                if (idx >= 0) this.childNodes.splice(idx, 0, newNode);
+                else this.childNodes.push(newNode);
+                return newNode;
+            }
+            remove() {
+                if (this.parentNode) {
+                    const idx = this.parentNode.childNodes.indexOf(this);
+                    if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
+                    this.parentNode = null;
+                }
+            }
+            addEventListener(type, fn) {
+                if (!this._listeners[type]) this._listeners[type] = [];
+                if (!this._listeners[type].includes(fn)) this._listeners[type].push(fn);
+            }
+            dispatchEvent(type, ev = { preventDefault() {}, stopPropagation() {} }) {
+                (this._listeners[type] || []).forEach((fn) => fn(ev));
+            }
+            matches(sel) {
+                const parts = sel.split(',').map((x) => x.trim());
+                for (const p of parts) {
+                    if (p === '[data-sp-set]') { if (this.hasAttribute('data-sp-set')) return true; continue; }
+                    if (p === '[data-sp-toggle]') { if (this.hasAttribute('data-sp-toggle')) return true; continue; }
+                    if (p === '[data-sp-action]') { if (this.hasAttribute('data-sp-action')) return true; continue; }
+                    if (p === 'img[src*="headtopic"]') { if (this.tagName === 'IMG' && (this.getAttribute('src') || '').includes('headtopic')) return true; continue; }
+                    if (p === 'img[src*="/anc.gif"]') { if (this.tagName === 'IMG' && (this.getAttribute('src') || '').includes('/anc.gif')) return true; continue; }
+                    if (p === 'ul.gongul') { if (this.tagName === 'UL' && this.classList.contains('gongul')) return true; continue; }
+                    if (p === '.gonggao #tab_1') { if (this.id === 'tab_1' && this.closest('.gonggao')) return true; continue; }
+                    if (p === 'tr.sp-pin-toggle-row') { if (this.tagName === 'TR' && this.classList.contains('sp-pin-toggle-row')) return true; continue; }
+                    if (p.includes('style*="color"') || p.includes('style*="background"') || p === 'font[color]') return false;
+                    if (p === '#content table' || p === '.t table') return false;
+                    if (p.startsWith('.') && this.classList.contains(p.slice(1))) return true;
+                    if (p.startsWith('#') && this.id === p.slice(1)) return true;
+                    if (p.toUpperCase() === this.tagName) return true;
+                }
+                return false;
+            }
+            closest(sel) {
+                let cur = this;
+                while (cur && cur.nodeType === 1) {
+                    if (cur.matches(sel)) return cur;
+                    cur = cur.parentNode;
+                }
+                return null;
+            }
+            querySelector(sel) { const all = this.querySelectorAll(sel); return all.length ? all[0] : null; }
+            querySelectorAll(sel) {
+                const res = [];
+                const walk = (node) => {
+                    for (const c of node.childNodes) {
+                        if (c.nodeType === 1) {
+                            if (sel === '*' || c.matches(sel)) res.push(c);
+                            walk(c);
+                        }
+                    }
+                };
+                walk(this);
+                return res;
+            }
+        }
+
+        const docListeners = {};
+        const menus = [];
+        const doc = {
+            readyState: 'loading',
+            documentElement: new MockElement('html'),
+            head: new MockElement('head'),
+            body: new MockElement('body'),
+            createElement(tag) { return new MockElement(tag); },
+            getElementById(id) {
+                const all = [this.documentElement, ...this.documentElement.querySelectorAll('*')];
+                return all.find((el) => el.id === id) || null;
+            },
+            querySelector(sel) { return this.documentElement.querySelector(sel); },
+            querySelectorAll(sel) { return this.documentElement.querySelectorAll(sel); },
+            addEventListener(type, fn) { if (!docListeners[type]) docListeners[type] = []; docListeners[type].push(fn); }
+        };
+        doc.documentElement.appendChild(doc.head);
+        doc.documentElement.appendChild(doc.body);
+
+        const gonggao = new MockElement('div', { className: 'gonggao' });
+        const gongul = new MockElement('ul', { className: 'gongul' });
+        gongul.appendChild(new MockElement('li', { id: 'tab_t1', className: 'active', textContent: '版块公告' }));
+        const nativeA = new MockElement('a', { className: 'closeicon fr' });
+        nativeA.appendChild(new MockElement('img', { id: 'img_thread', attrs: { src: 'images/colorImagination/index/cate_fold.gif' } }));
+        gongul.appendChild(nativeA);
+        const cateThread = new MockElement('div', { id: 'cate_thread' });
+        cateThread.appendChild(new MockElement('div', { id: 'tab_1', className: 'tr1', textContent: '超长版规公告内容...' }));
+        gonggao.appendChild(gongul);
+        gonggao.appendChild(cateThread);
+        doc.body.appendChild(gonggao);
+
+        const ajaxTable = new MockElement('table', { id: 'ajaxtable' });
+        const tbody = new MockElement('tbody');
+        const trHead = new MockElement('tr', { className: 'tr2' });
+        trHead.appendChild(new MockElement('td', { attrs: { colspan: '3' }, textContent: '文章' }));
+        trHead.appendChild(new MockElement('td', { textContent: '作者' }));
+        trHead.appendChild(new MockElement('td', { textContent: '回复/人气' }));
+        trHead.appendChild(new MockElement('td', { textContent: '最后发表' }));
+        tbody.appendChild(trHead);
+
+        const pin1 = new MockElement('tr', { className: 'tr3 t_one', textContent: '全局公告 1' });
+        pin1.appendChild(new MockElement('img', { attrs: { src: 'images/colorImagination/thread/anc.gif' } }));
+        const pin2 = new MockElement('tr', { className: 'tr3 t_one', textContent: '版块置顶 2' });
+        pin2.appendChild(new MockElement('img', { attrs: { src: 'images/colorImagination/file/headtopic_2.gif' } }));
+        const pin3 = new MockElement('tr', { className: 'tr3 t_one', textContent: '版块置顶 3' });
+        pin3.appendChild(new MockElement('img', { attrs: { src: 'images/colorImagination/file/headtopic_3.gif' } }));
+        const normalSep = new MockElement('tr', { className: 'tr2' });
+        normalSep.appendChild(new MockElement('td', { attrs: { colspan: '6' }, className: 'tac', textContent: '普通主题' }));
+        const norm1 = new MockElement('tr', { className: 'tr3 t_one', textContent: '普通帖子 A' });
+        norm1.appendChild(new MockElement('img', { attrs: { src: 'images/colorImagination/thread/topicnew.gif' } }));
+        const norm2 = new MockElement('tr', { className: 'tr3 t_one', textContent: '普通悬赏帖 B' });
+        norm2.appendChild(new MockElement('img', { attrs: { src: 'images/colorImagination/thread/reward.gif' } }));
+
+        if (pageOpts.mode === 'page2_no_pins') [norm1, norm2].forEach((r) => tbody.appendChild(r));
+        else if (pageOpts.mode === 'no_sep_one_anc') [pin1, norm1, norm2].forEach((r) => tbody.appendChild(r));
+        else [pin1, pin2, pin3, normalSep, norm1, norm2].forEach((r) => tbody.appendChild(r));
+        ajaxTable.appendChild(tbody);
+        doc.body.appendChild(ajaxTable);
+
+        const parsedUrl = new URL(urlStr);
+        const sandbox = {
+            console, setTimeout, clearTimeout, document: doc,
+            window: {
+                location: { href: urlStr, pathname: parsedUrl.pathname, search: parsedUrl.search },
+                localStorage: {
+                    getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
+                    setItem: (k, v) => localStore.set(k, String(v))
+                },
+                matchMedia: () => ({ matches: true, addEventListener: () => {} }),
+                addEventListener: () => {}
+            },
+            GM_getValue: (k, def) => (gmStore.has(k) ? JSON.parse(JSON.stringify(gmStore.get(k))) : def),
+            GM_setValue: (k, v) => gmStore.set(k, JSON.parse(JSON.stringify(v))),
+            GM_addStyle: () => {},
+            GM_registerMenuCommand: (label, fn) => { const id = menus.length + 1; menus.push({ id, label, fn, active: true }); return id; },
+            GM_unregisterMenuCommand: (id) => { const m = menus.find((x) => x.id === id); if (m) m.active = false; }
+        };
+
+        vm.createContext(sandbox);
+        vm.runInContext(source, sandbox, { filename: builtScriptPath });
+        const startAnn = doc.documentElement.getAttribute('data-sp-ann-collapsed');
+        const startPin = doc.documentElement.getAttribute('data-sp-pin-collapsed');
+
+        doc.readyState = 'interactive';
+        (docListeners.DOMContentLoaded || []).forEach((fn) => fn());
+
+        return {
+            doc, menus, startAnn, startPin,
+            annBtn: doc.querySelector('.sp-ann-toggle-btn'),
+            pinRow: doc.querySelector('tr.sp-pin-toggle-row'),
+            cateThread, nativeA, pin1, pin3, normalSep, norm1, norm2
+        };
+    }
+
+    const v1 = runSimulatedPage('https://www.spring-plus.net/thread.php?fid-195.html');
+    assert.strictEqual(v1.startAnn, '0');
+    assert.strictEqual(v1.startPin, '0');
+    assert.strictEqual(v1.annBtn.textContent, '收起公告 ▲');
+    assert.ok(v1.nativeA.classList.contains('sp-ann-toggle-hidden'));
+    assert.strictEqual(v1.pinRow.querySelector('.sp-pin-bar-badge').textContent, '共 3 条');
+    assert.strictEqual(v1.norm1.getAttribute('data-sp-pinned'), null);
+
+    v1.annBtn.dispatchEvent('click');
+    v1.pinRow.dispatchEvent('click');
+    assert.strictEqual(v1.doc.documentElement.getAttribute('data-sp-ann-collapsed'), '1');
+    assert.strictEqual(v1.doc.documentElement.getAttribute('data-sp-pin-collapsed'), '1');
+
+    const v2 = runSimulatedPage('https://www.spring-plus.net/thread.php?fid-195-page-2.html');
+    assert.strictEqual(v2.startAnn, '1', 'announcement stays collapsed at 0ms document-start');
+    assert.strictEqual(v2.startPin, '1', 'pinned threads stay collapsed at 0ms document-start');
+
+    const v2p2 = runSimulatedPage('https://www.spring-plus.net/thread.php?fid-195-page-2.html', { mode: 'page2_no_pins' });
+    assert.strictEqual(v2p2.norm1.getAttribute('data-sp-pinned'), null, 'page 2 normal row 1 MUST NOT be collapsed');
+    assert.strictEqual(v2p2.norm2.getAttribute('data-sp-pinned'), null, 'page 2 normal row 2 MUST NOT be collapsed');
+    assert.strictEqual(v2p2.pinRow, null, 'no pin bar when page 2 has 0 pinned rows');
+
+    const v2anc = runSimulatedPage('https://www.spring-plus.net/thread.php?fid-195-page-3.html', { mode: 'no_sep_one_anc' });
+    assert.strictEqual(v2anc.pin1.getAttribute('data-sp-pinned'), '1', 'anc.gif row marked pinned');
+    assert.strictEqual(v2anc.norm1.getAttribute('data-sp-pinned'), null, 'normal row after anc.gif NOT marked pinned');
+
+    const v3 = runSimulatedPage('https://www.spring-plus.net/thread.php?fid-8.html');
+    assert.strictEqual(v3.startAnn, '0', 'per-board mode keeps fid-8 independent');
+
+    // Verify reorganized 6-item Tampermonkey menu structure!
+    const activeMenus = v3.menus.filter((m) => m.active);
+    assert.strictEqual(activeMenus.length, 6, `Expected streamlined 6-item menu, got ${activeMenus.length}`);
+    assert.ok(activeMenus[0].label.includes('设置面板'), '1st menu item opens full Settings Panel');
+    const autoAnnMenu = activeMenus.find((m) => m.label.includes('自动收起公告'));
+    const autoPinMenu = activeMenus.find((m) => m.label.includes('自动收起置顶'));
+    assert.ok(autoAnnMenu && autoPinMenu, 'direct auto-collapse announcement & pinned menus exist');
+
+    // Enable autoCollapseAnn & autoCollapsePin directly via Tampermonkey menu -> immediately collapses current board & new boards at 0ms!
+    autoAnnMenu.fn();
+    autoPinMenu.fn();
+    assert.strictEqual(v3.doc.documentElement.getAttribute('data-sp-ann-collapsed'), '1', 'autoCollapseAnn immediately collapses current board');
+    assert.strictEqual(v3.doc.documentElement.getAttribute('data-sp-pin-collapsed'), '1', 'autoCollapsePin immediately collapses current board');
+
+    const vNewBoard = runSimulatedPage('https://www.spring-plus.net/thread.php?fid-777.html');
+    assert.strictEqual(vNewBoard.startAnn, '1', 'brand-new board fid-777 auto-collapses announcement at 0ms!');
+    assert.strictEqual(vNewBoard.startPin, '1', 'brand-new board fid-777 auto-collapses pinned threads at 0ms!');
+
+    // Manually expand ONLY announcement on fid-777 -> fid-777 remembers exception while pinned stays collapsed & fid-888 still auto-collapses both!
+    vNewBoard.annBtn.dispatchEvent('click');
+    const v777Reload = runSimulatedPage('https://www.spring-plus.net/thread.php?fid-777.html');
+    assert.strictEqual(v777Reload.startAnn, '0', 'manual exception on fid-777 announcement remembered');
+    assert.strictEqual(v777Reload.startPin, '1', 'manual ann toggle on fid-777 did NOT overwrite autoCollapsePin!');
+    const v888 = runSimulatedPage('https://www.spring-plus.net/thread.php?fid-888.html');
+    assert.strictEqual(v888.startAnn, '1', 'other board fid-888 still auto-collapses announcement');
+    assert.strictEqual(v888.startPin, '1', 'other board fid-888 still auto-collapses pinned threads');
+
+    // Open full Settings Panel via menu item 1 & switch collapseScope to global via modal click handler
+    const openPanelMenu = v888.menus.filter((m) => m.active)[0];
+    openPanelMenu.fn();
+    const modalMask = v888.doc.getElementById('sp-dark-settings-mask');
+    assert.ok(modalMask && modalMask.innerHTML.includes('默认自动收起板块公告'), 'Settings Panel mounted with auto-collapse controls');
+    const globalBtn = v888.doc.createElement('button');
+    globalBtn.setAttribute('data-sp-set', 'collapseScope');
+    globalBtn.setAttribute('data-sp-val', 'global');
+    modalMask.dispatchEvent('click', { target: globalBtn });
+
+    // Disable autoCollapseAnn via menu -> resets overrides & expands across boards, then test global manual collapse
+    v888.menus.filter((m) => m.active).find((m) => m.label.includes('自动收起公告')).fn();
+    v888.menus.filter((m) => m.active).find((m) => m.label.includes('自动收起置顶')).fn();
+    const v888AfterOff = runSimulatedPage('https://www.spring-plus.net/thread.php?fid-888.html');
+    assert.strictEqual(v888AfterOff.startAnn, '0', 'turning off autoCollapseAnn expands boards');
+    assert.strictEqual(v888AfterOff.startPin, '0', 'turning off autoCollapsePin expands boards');
+    v888AfterOff.annBtn.dispatchEvent('click');
+    v888AfterOff.pinRow.dispatchEvent('click');
+
+    const v4 = runSimulatedPage('https://www.spring-plus.net/thread.php?fid-9.html');
+    assert.strictEqual(v4.startAnn, '1', 'global mode persists announcement state to fid-9');
+    assert.strictEqual(v4.startPin, '1', 'global mode persists pinned state to fid-9');
+
+    v4.cateThread.style.display = 'none';
+    v4.annBtn.dispatchEvent('click');
+    assert.strictEqual(v4.cateThread.style.display, '', 'expanding clears PHPWind inline display:none');
+
+    console.log('[PASS] Suite 3: Announcement/pinned auto-collapse, settings modal, streamlined 6-item menu & page 2+ regression');
+}
+
+// ============================================================
+// Suite 4: CSSOM Stylesheet Auto-Darkener & Fixed/Fluid Layout
+// ============================================================
+function runStylesheetCompilerTests() {
+    function runOn(urlStr) {
+        class MockStyle {
+            constructor() { this._props = {}; }
+            setProperty(k, v) { this._props[k] = v; }
+            getPropertyValue(k) { return this._props[k] || ''; }
+            removeProperty(k) { delete this._props[k]; }
+        }
+        class MockEl {
+            constructor(tag, id = '') {
+                this.nodeType = 1;
+                this.tagName = tag.toUpperCase();
+                this.id = id;
+                this._attrs = {};
+                if (id) this._attrs.id = id;
+                this.style = new MockStyle();
+                this.childNodes = [];
+                this.parentNode = null;
+                this.textContent = '';
+                this.innerHTML = '';
+            }
+            get isConnected() { return true; }
+            setAttribute(k, v) { this._attrs[k] = String(v); if (k === 'id') this.id = String(v); }
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null; }
+            removeAttribute(k) { delete this._attrs[k]; }
+            hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k); }
+            appendChild(c) { c.parentNode = this; this.childNodes.push(c); return c; }
+            addEventListener() {}
+            querySelector() { return null; }
+            querySelectorAll() { return []; }
+        }
+
+        const docListeners = {};
+        const html = new MockEl('html');
+        const head = new MockEl('head');
+        const body = new MockEl('body');
+        html.appendChild(head);
+        html.appendChild(body);
+
+        const uSiteSheet = {
+            ownerNode: new MockEl('style'),
+            cssRules: [
+                { type: 1, selectorText: '#u-wrap, .u-panel', style: { backgroundColor: 'rgb(255, 255, 255)', borderColor: 'rgb(221, 221, 221)' } },
+                { type: 1, selectorText: '.u-tab li a', style: { backgroundColor: 'rgb(243, 243, 243)', color: 'rgb(51, 51, 51)' } },
+                { type: 1, selectorText: '.u-notice', style: { backgroundColor: 'rgb(255, 250, 205)', backgroundImage: 'url("images/u/bg.gif")', backgroundRepeat: 'repeat-x' } },
+                { type: 1, selectorText: '.threadrss', style: { backgroundImage: 'url("images/colorImagination/thread/threadicon.png")', backgroundRepeat: 'no-repeat' } },
+                { type: 1, selectorText: 'body, .u-line', style: { backgroundColor: 'rgb(255, 255, 255)' } },
+                { type: 1, selectorText: '.u-dark-ok', style: { backgroundColor: 'rgb(15, 20, 28)', color: 'rgb(230, 235, 245)' } }
+            ]
+        };
+
+        const doc = {
+            readyState: 'loading',
+            documentElement: html,
+            head,
+            body,
+            styleSheets: [uSiteSheet],
+            createElement(t) { return new MockEl(t); },
+            getElementById(id) {
+                const find = (n) => {
+                    if (n.id === id) return n;
+                    for (const c of n.childNodes) { const r = find(c); if (r) return r; }
+                    return null;
+                };
+                return find(html);
+            },
+            querySelector() { return null; },
+            querySelectorAll() { return []; },
+            addEventListener(t, fn) { if (!docListeners[t]) docListeners[t] = []; docListeners[t].push(fn); }
+        };
+
+        const parsed = new URL(urlStr);
+        const sandbox = {
+            console, setTimeout, clearTimeout, document: doc,
+            window: {
+                location: { href: urlStr, pathname: parsed.pathname, search: parsed.search },
+                localStorage: { getItem: () => null, setItem: () => {} },
+                matchMedia: () => ({ matches: true, addEventListener: () => {} }),
+                addEventListener: () => {}
+            },
+            GM_getValue: (_k, d) => d,
+            GM_setValue: () => {},
+            GM_addStyle: () => {},
+            GM_registerMenuCommand: () => 1,
+            GM_unregisterMenuCommand: () => {}
+        };
+
+        const t0 = performance.now();
+        vm.createContext(sandbox);
+        vm.runInContext(source, sandbox, { filename: builtScriptPath });
+        doc.readyState = 'interactive';
+        (docListeners.DOMContentLoaded || []).forEach((fn) => fn());
+        return { doc, html, elapsed: performance.now() - t0 };
+    }
+
+    const uRes = runOn('https://www.spring-plus.net/u.php');
+    assert.strictEqual(uRes.html.getAttribute('data-sp-page'), 'fixed');
+    const autoEl = uRes.doc.getElementById('sp-dark-auto-css');
+    const mainEl = uRes.doc.getElementById('sp-dark-mode-style');
+    assert.ok(uRes.html.childNodes.indexOf(autoEl) < uRes.html.childNodes.indexOf(mainEl), 'auto CSS precedes main CSS');
+
+    const autoCss = autoEl.textContent;
+    assert.ok(autoCss.includes('html[data-sp-dark="1"] :where(#u-wrap,.u-panel)'));
+    assert.ok(autoCss.includes('html[data-sp-dark="1"] :where(.u-tab li a){background-color:var(--sp-bg-elevated)!important;color:var(--sp-text-primary)!important;}'));
+    assert.ok(autoCss.includes('html[data-sp-dark="1"] :where(.u-notice){background-color:var(--sp-bg-tip)!important;background-image:none!important;}'));
+    assert.ok(!autoCss.includes('.threadrss'), 'icon sprite protected');
+    assert.ok(autoCss.includes('html[data-sp-dark="1"] :where(.u-line)'), 'bare body stripped from selector list');
+    assert.ok(!autoCss.includes('.u-dark-ok'), 'already dark rule untouched');
+
+    assert.strictEqual(runOn('https://www.spring-plus.net/index.php').html.getAttribute('data-sp-page'), 'fluid');
+    assert.strictEqual(runOn('https://www.south-plus.net/thread.php?fid-9.html').html.getAttribute('data-sp-page'), 'fluid');
+    assert.strictEqual(runOn('https://www.south-plus.net/u.php').html.getAttribute('data-sp-page'), 'fixed');
+    const searchRes = runOn('https://www.spring-plus.net/search.php');
+    assert.strictEqual(searchRes.html.getAttribute('data-sp-path'), 'search', 'search.php sets data-sp-path="search"');
+    assert.strictEqual(runOn('https://www.spring-plus.net/thread.php?fid-195.html').html.getAttribute('data-sp-page'), 'fluid');
+    assert.strictEqual(runOn('https://www.spring-plus.net/profile.php').html.getAttribute('data-sp-page'), 'fixed');
+    assert.strictEqual(runOn('https://www.spring-plus.net/message.php').html.getAttribute('data-sp-page'), 'fixed');
+
+    console.log(`[PASS] Suite 4: CSSOM auto-darkener & fixed/fluid layout (${uRes.elapsed.toFixed(2)}ms)`);
+}
+
+// ============================================================
+// Suite 5: Turbo Zero-Flash Navigation, Prefetch, Prev/Next, BuyTopic & Body-Style Lift
+// ============================================================
+async function runTurboNavigationTests() {
+    class MockStyle {
+        constructor() { this._props = {}; }
+        setProperty(k, v) { this._props[k] = v; }
+        getPropertyValue(k) { return this._props[k] || ''; }
+        removeProperty(k) { delete this._props[k]; }
+    }
+
+    class MockEl {
+        constructor(tag, opts = {}) {
+            this.nodeType = 1;
+            this.tagName = tag.toUpperCase();
+            this.id = opts.id || '';
+            this.className = opts.className || '';
+            this._attrs = Object.assign({}, opts.attrs || {});
+            if (this.id) this._attrs.id = this.id;
+            this.style = new MockStyle();
+            this.childNodes = [];
+            this.parentNode = null;
+            this._text = opts.textContent || '';
+            this._innerHTML = '';
+            this.src = this._attrs.src || '';
+            this.complete = Boolean(opts.complete);
+            this.naturalWidth = typeof opts.naturalWidth === 'number' ? opts.naturalWidth : 100;
+            this._listeners = {};
+            this.classList = {
+                contains: (c) => this.className.split(/\s+/).filter(Boolean).includes(c),
+                add: (c) => { if (!this.classList.contains(c)) this.className = (this.className + ' ' + c).trim(); },
+                remove: (c) => { this.className = this.className.split(/\s+/).filter((x) => x && x !== c).join(' '); }
+            };
+        }
+        get isConnected() { return true; }
+        get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
+        get textContent() { return this._text || this.childNodes.map((c) => c.textContent).join(''); }
+        set textContent(v) { this._text = String(v); }
+        get innerHTML() { return this._innerHTML; }
+        set innerHTML(v) { this._innerHTML = String(v); if (v === '') this.childNodes = []; }
+        setAttribute(k, v) { this._attrs[k] = String(v); if (k === 'id') this.id = String(v); }
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null; }
+        hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k); }
+        removeAttribute(k) { delete this._attrs[k]; }
+        get nextSibling() {
+            if (!this.parentNode) return null;
+            const i = this.parentNode.childNodes.indexOf(this);
+            return (i >= 0 && i + 1 < this.parentNode.childNodes.length) ? this.parentNode.childNodes[i + 1] : null;
+        }
+        contains(target) {
+            let cur = target;
+            while (cur) { if (cur === this) return true; cur = cur.parentNode; }
+            return false;
+        }
+        insertBefore(newNode, refNode) {
+            if (newNode.parentNode) {
+                const oi = newNode.parentNode.childNodes.indexOf(newNode);
+                if (oi >= 0) newNode.parentNode.childNodes.splice(oi, 1);
+            }
+            const idx = this.childNodes.indexOf(refNode);
+            newNode.parentNode = this;
+            if (idx >= 0) this.childNodes.splice(idx, 0, newNode);
+            else this.childNodes.push(newNode);
+            return newNode;
+        }
+        insertAdjacentHTML(pos, htmlStr) {
+            if (pos === 'beforebegin' && this.parentNode) {
+                const holder = new MockEl('div', { className: 'sp-written-html', textContent: htmlStr });
+                this.parentNode.insertBefore(holder, this);
+            }
+        }
+        appendChild(c) {
+            if (c.tagName === '#FRAGMENT') {
+                c.childNodes.slice().forEach((n) => this.appendChild(n));
+                return c;
+            }
+            if (c.tagName === 'SCRIPT' && c.textContent && (this === bodyEl || this === headEl)) {
+                executedScripts.push(c.textContent);
+                try { vm.runInContext(c.textContent, sandbox); } catch (_) { /* ignore mock script quirks */ }
+            }
+            if (c.id === 'sp-dark-mode-style') mainStyleAppends++;
+            if (c.parentNode) {
+                const idx = c.parentNode.childNodes.indexOf(c);
+                if (idx >= 0) c.parentNode.childNodes.splice(idx, 1);
+            }
+            c.parentNode = this;
+            this.childNodes.push(c);
+            return c;
+        }
+        replaceChildren(...nodes) {
+            this.childNodes = [];
+            nodes.forEach((n) => this.appendChild(n));
+        }
+        remove() {
+            if (this.parentNode) {
+                const idx = this.parentNode.childNodes.indexOf(this);
+                if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
+                this.parentNode = null;
+            }
+        }
+        addEventListener(t, fn) { if (!this._listeners[t]) this._listeners[t] = []; this._listeners[t].push(fn); }
+        matches(sel) {
+            const parts = sel.split(',').map((s) => s.trim());
+            for (const p of parts) {
+                if (p === 'span[data-sp-script-slot]') { if (this.tagName === 'SPAN' && this.hasAttribute('data-sp-script-slot')) return true; continue; }
+                const slotMatch = p.match(/^span\[data-sp-script-slot="(\d+)"\]$/);
+                if (slotMatch) { if (this.tagName === 'SPAN' && this.getAttribute('data-sp-script-slot') === slotMatch[1]) return true; continue; }
+                if (p === 'a[href]') { if (this.tagName === 'A' && this.hasAttribute('href')) return true; continue; }
+                if (p === 'input[type="button"][onclick*="job.php"]') { if (this.tagName === 'INPUT' && this.getAttribute('type') === 'button' && (this.getAttribute('onclick') || '').includes('job.php')) return true; continue; }
+                if (p === 'button[onclick*="job.php"]') { if (this.tagName === 'BUTTON' && (this.getAttribute('onclick') || '').includes('job.php')) return true; continue; }
+                if (p === 'style[data-sp-site-style="1"]') { if (this.tagName === 'STYLE' && this.getAttribute('data-sp-site-style') === '1') return true; continue; }
+                if (p === 'link[data-sp-site-link="1"]') { if (this.tagName === 'LINK' && this.getAttribute('data-sp-site-link') === '1') return true; continue; }
+                if (p === 'link[rel="stylesheet"]') { if (this.tagName === 'LINK' && this.getAttribute('rel') === 'stylesheet') return true; continue; }
+                if (p.startsWith('meta[http-equiv')) { if (this.tagName === 'META' && (this.getAttribute('http-equiv') || '').toLowerCase() === 'refresh') return true; continue; }
+                if (p.startsWith('#') && this.id === p.slice(1)) return true;
+                if (p.startsWith('.') && this.classList.contains(p.slice(1))) return true;
+                if (p.toUpperCase() === this.tagName) return true;
+            }
+            return false;
+        }
+        closest(sel) {
+            let cur = this;
+            while (cur) { if (cur.matches(sel)) return cur; cur = cur.parentNode; }
+            return null;
+        }
+        querySelector(sel) { const all = this.querySelectorAll(sel); return all.length ? all[0] : null; }
+        querySelectorAll(sel) {
+            const res = [];
+            const walk = (n) => {
+                for (const c of n.childNodes) {
+                    if (c.nodeType === 1) {
+                        if (sel === '*' || c.matches(sel)) res.push(c);
+                        walk(c);
+                    }
+                }
+            };
+            walk(this);
+            return res;
+        }
+    }
+
+    let mainStyleAppends = 0;
+    const executedScripts = [];
+    const fetchLog = [];
+    const pushedHistory = [];
+    const scrollLog = [];
+    const docListeners = {};
+    const winListeners = {};
+
+    const htmlEl = new MockEl('html');
+    const headEl = new MockEl('head');
+    const bodyEl = new MockEl('body');
+    htmlEl.appendChild(headEl);
+    htmlEl.appendChild(bodyEl);
+
+    const linkFid9 = new MockEl('a', { attrs: { href: 'thread.php?fid-9.html' }, textContent: '茶馆' });
+    const linkU = new MockEl('a', { attrs: { href: 'u.php' }, textContent: '个人中心' });
+    const linkPost = new MockEl('a', { attrs: { href: 'post.php?fid-9.html' }, textContent: '发新帖' });
+    const linkQuit = new MockEl('a', { attrs: { href: 'login.php?action-quit.html' }, textContent: '退出' });
+    const linkBlank = new MockEl('a', { attrs: { href: 'thread.php?fid-8.html', target: '_blank' }, textContent: '新标签' });
+    const linkOnclick = new MockEl('a', { attrs: { href: 'index.php', onclick: 'wa2()' }, textContent: 'JS链接' });
+    const linkExt = new MockEl('a', { attrs: { href: 'https://example.com/page' }, textContent: '外链' });
+    const linkJobDownload = new MockEl('a', { attrs: { href: 'job.php?action=download&pid=1' }, textContent: '下载' });
+    const linkJobFavor = new MockEl('a', { attrs: { href: 'job.php?action=favor&tid=3029126' }, textContent: '收藏' });
+    const linkHackApply = new MockEl('a', { attrs: { href: 'hack.php?H_name=tasks&actions=apply&id=1' }, textContent: '申请任务' });
+    const linkPrevTopic = new MockEl('a', { attrs: { href: 'job.php?action-previous-fid-48-tid-3029126-fpage-0-goto-previous.html' }, textContent: '上一主题' });
+    const linkNextTopic = new MockEl('a', { attrs: { href: 'job.php?action-previous-fid-48-tid-3029126-fpage-0-goto-next.html' }, textContent: '下一主题' });
+    const linkTasks = new MockEl('a', { attrs: { href: 'plugin.php?H_name-tasks.html' }, textContent: '社区论坛任务' });
+    const linkUReply = new MockEl('a', { attrs: { href: 'u.php?action-post.html' }, textContent: '回复' });
+    const linkUReply2 = new MockEl('a', { attrs: { href: 'u.php?action-reply.html' }, textContent: '我的回复' });
+    const linkUFavor = new MockEl('a', { attrs: { href: 'u.php?action-favor.html' }, textContent: '收藏' });
+    const linkUFavorDel = new MockEl('a', { attrs: { href: 'u.php?action-favor-job-del.html' }, textContent: '删除收藏' });
+    const linkProfile = new MockEl('a', { attrs: { href: 'profile.php' }, textContent: '设置' });
+    [
+        linkFid9, linkU, linkPost, linkQuit, linkBlank, linkOnclick, linkExt,
+        linkJobDownload, linkJobFavor, linkHackApply, linkPrevTopic, linkNextTopic,
+        linkTasks, linkUReply, linkUReply2, linkUFavor, linkUFavorDel, linkProfile
+    ].forEach((a) => bodyEl.appendChild(a));
+
+    const locObj = { origin: 'https://www.spring-plus.net', href: 'https://www.spring-plus.net/index.php', pathname: '/index.php', search: '' };
+
+    class MockDOMParser {
+        parseFromString(htmlStr) {
+            const isU = htmlStr.includes('U_PAGE_MARKER');
+            const isProfile = htmlStr.includes('PROFILE_BODY_STYLE_MARKER');
+            const isSearchResults = htmlStr.includes('SEARCH_RESULTS_RPG');
+            const isUnlocked = htmlStr.includes('UNLOCKED_LINK_2535702');
+            const isDupErr = htmlStr.includes('DUP_BUY_ERR');
+            const h = new MockEl('head');
+            const b = new MockEl('body');
+            if (isU) {
+                h.appendChild(new MockEl('style', { textContent: '.u-panel{background:#fff}' }));
+                const wrap = new MockEl('div', { id: 'wrapA' });
+                wrap.appendChild(new MockEl('div', { id: 'main', textContent: 'U_MAIN_CONTENT' }));
+                b.appendChild(wrap);
+            } else if (isProfile) {
+                const wrap = new MockEl('div', { id: 'wrapA' });
+                const main = new MockEl('div', { id: 'main' });
+                main.appendChild(new MockEl('style', { textContent: '#set-content{background:#ffffff}' }));
+                main.appendChild(new MockEl('div', { id: 'set-wrap', textContent: 'PROFILE_CONTENT' }));
+                wrap.appendChild(main);
+                b.appendChild(wrap);
+            } else if (isSearchResults) {
+                const wrap = new MockEl('div', { id: 'wrapA' });
+                wrap.appendChild(new MockEl('div', { id: 'main', textContent: 'SEARCH_RESULTS_RPG' }));
+                b.appendChild(wrap);
+            } else if (isUnlocked) {
+                const wrap = new MockEl('div', { id: 'wrapA' });
+                wrap.appendChild(new MockEl('div', { id: 'main', textContent: 'UNLOCKED_LINK_2535702' }));
+                b.appendChild(wrap);
+            } else if (isDupErr) {
+                const wrap = new MockEl('div', { id: 'wrapA' });
+                wrap.appendChild(new MockEl('div', { id: 'main', textContent: '您已经购买此帖.请不要重复!' }));
+                b.appendChild(wrap);
+            } else {
+                const wrap = new MockEl('div', { id: 'wrapA' });
+                const main = new MockEl('div', { id: 'main', textContent: 'FID9_CONTENT' });
+                const menuShow = new MockEl('div', { id: 'menu_show' });
+                menuShow.appendChild(new MockEl('script', { textContent: 'document.write("<img src=\\"images/post/smile/smallface/face077.gif\\">");' }));
+                main.appendChild(menuShow);
+                main.appendChild(new MockEl('script', { textContent: 'var fid = 9;' }));
+                main.appendChild(new MockEl('script', { textContent: 'const pm = 1;' }));
+                main.appendChild(new MockEl('script', { textContent: 'window.onload = function(){ window.__spLoadFired = true; };' }));
+                const widgetBox = new MockEl('div', { id: 'index_widget' });
+                widgetBox.appendChild(new MockEl('script', { attrs: { src: 'data/bbscache/index_widget.js' } }));
+                main.appendChild(widgetBox);
+                wrap.appendChild(main);
+                b.appendChild(wrap);
+            }
+            return {
+                title: isU ? '用户中心 - 南+' : (isProfile ? '设置中心 - 南+' : (isSearchResults ? '搜索结果: RPG - 南+' : (isUnlocked ? '已解锁帖子 - 南+' : (isDupErr ? '您已经购买此帖 - 南+' : '茶馆 - 南+')))),
+                head: h,
+                body: b,
+                createElement: (t) => new MockEl(t),
+                getElementById: (id) => b.querySelector('#' + id),
+                querySelector: (sel) => h.querySelector(sel) || b.querySelector(sel),
+                querySelectorAll: (sel) => [...h.querySelectorAll(sel), ...b.querySelectorAll(sel)]
+            };
+        }
+    }
+
+    const doc = {
+        readyState: 'loading',
+        title: '南+ 首页',
+        documentElement: htmlEl,
+        head: headEl,
+        body: bodyEl,
+        styleSheets: [],
+        createElement: (t) => new MockEl(t),
+        createDocumentFragment: () => new MockEl('#FRAGMENT'),
+        adoptNode: (n) => n,
+        getElementById: (id) => htmlEl.querySelector('#' + id),
+        querySelector: (sel) => htmlEl.querySelector(sel),
+        querySelectorAll: (sel) => htmlEl.querySelectorAll(sel),
+        addEventListener: (t, fn) => { if (!docListeners[t]) docListeners[t] = []; docListeners[t].push(fn); }
+    };
+
+    const win = {
+        location: locObj,
+        scrollY: 120,
+        scrollTo: (x, y) => scrollLog.push([x, y]),
+        history: {
+            replaceState: (_s, _t, url) => {
+                if (url) {
+                    const u = new URL(url, locObj.origin);
+                    locObj.href = u.href;
+                    locObj.pathname = u.pathname;
+                    locObj.search = u.search;
+                }
+            },
+            pushState: (state, _t, url) => {
+                pushedHistory.push({ state, url });
+                const u = new URL(url, locObj.origin);
+                locObj.href = u.href;
+                locObj.pathname = u.pathname;
+                locObj.search = u.search;
+            }
+        },
+        localStorage: { getItem: () => null, setItem: () => {} },
+        matchMedia: () => ({ matches: true, addEventListener: () => {} }),
+        addEventListener: (t, fn) => { if (!winListeners[t]) winListeners[t] = []; winListeners[t].push(fn); }
+    };
+
+    async function mockFetch(urlStr, opts = {}) {
+        fetchLog.push(opts && opts.method === 'POST' ? `POST:${urlStr}:${opts.body}` : urlStr);
+        let bodyText = '<html><head></head><body>FID9_PAGE</body></html>';
+        let respUrl = urlStr.split('#')[0];
+        if (urlStr.includes('search.php') && opts && opts.method === 'POST') {
+            respUrl = 'https://www.spring-plus.net/search.php?step=2&sid=99';
+            bodyText = '<html><head></head><body><div id="wrapA"><div id="main">SEARCH_RESULTS_RPG</div></div></body></html>';
+        } else if (urlStr.includes('index_widget.js')) {
+            bodyText = 'document.write("<div class=\\"w-item\\">WIDGET_LOADED</div>");';
+        } else if (urlStr.includes('u.php')) {
+            bodyText = '<html><head><style>.u-panel{background:#fff}</style></head><body>U_PAGE_MARKER</body></html>';
+        } else if (urlStr.includes('profile.php')) {
+            bodyText = '<html><head></head><body>PROFILE_BODY_STYLE_MARKER</body></html>';
+        } else if (urlStr.includes('goto-previous')) {
+            respUrl = 'https://www.spring-plus.net/read.php?tid=3029125';
+            bodyText = '<html><head></head><body>PREV_TOPIC_3029125</body></html>';
+        } else if (urlStr.includes('goto-next')) {
+            bodyText = '<html><head><meta http-equiv="refresh" content="0; url=\'read.php?tid=3029127\'"></head><body>Redirecting...</body></html>';
+        } else if (urlStr.includes('tid=3029127')) {
+            bodyText = '<html><head></head><body>NEXT_TOPIC_3029127</body></html>';
+        } else if (urlStr.includes('action=buytopic') && urlStr.includes('dup=1')) {
+            bodyText = '<html><head></head><body><div id="wrapA"><div id="main">DUP_BUY_ERR</div></div></body></html>';
+        } else if (urlStr.includes('action=buytopic')) {
+            bodyText = '<html><head><style>body{background:#ffffff;color:#555555}</style><meta http-equiv="refresh" content="2;url=read.php?tid=2535702"></head><body>操作完成 <a href="read.php?tid=2535702">如果您的浏览器没有自动跳转,请点击这里</a></body></html>';
+        } else if (urlStr.includes('tid=2535702')) {
+            bodyText = '<html><head></head><body><div id="wrapA"><div id="main">UNLOCKED_LINK_2535702</div></div></body></html>';
+        }
+        const buf = Buffer.from(bodyText, 'utf8');
+        return {
+            ok: true, status: 200, url: respUrl,
+            headers: { get: () => 'text/html; charset=utf-8' },
+            arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
+        };
+    }
+
+    const sandbox = {
+        console, setTimeout, clearTimeout, URL, URLSearchParams, TextDecoder, AbortController,
+        DOMParser: MockDOMParser, fetch: mockFetch, document: doc, window: win,
+        GM_getValue: (_k, d) => d, GM_setValue: () => {}, GM_addStyle: () => {},
+        GM_registerMenuCommand: () => 1, GM_unregisterMenuCommand: () => {}
+    };
+
+    vm.createContext(sandbox);
+    vm.runInContext(source, sandbox, { filename: builtScriptPath });
+    doc.readyState = 'interactive';
+    (docListeners.DOMContentLoaded || []).forEach((fn) => fn());
+
+    // A. Safety exclusions
+    for (const badLink of [linkPost, linkQuit, linkBlank, linkOnclick, linkExt, linkJobDownload, linkJobFavor, linkHackApply, linkUFavorDel]) {
+        let prevented = false;
+        (docListeners.click || []).forEach((fn) => fn({ target: badLink, button: 0, defaultPrevented: false, preventDefault() { prevented = true; } }));
+        assert.strictEqual(prevented, false, `Excluded link ${badLink.getAttribute('href')} must NOT be intercepted`);
+    }
+
+    // B. Ctrl+Click native new tab
+    let ctrlPrevented = false;
+    (docListeners.click || []).forEach((fn) => fn({ target: linkFid9, button: 0, ctrlKey: true, defaultPrevented: false, preventDefault() { ctrlPrevented = true; } }));
+    assert.strictEqual(ctrlPrevented, false);
+
+    // C. Normal click + script hydration (document.write slot rendering, body external script replay & window.onload flush!)
+    let fid9Prevented = false;
+    (docListeners.click || []).forEach((fn) => fn({ target: linkFid9, button: 0, defaultPrevented: false, preventDefault() { fid9Prevented = true; } }));
+    assert.strictEqual(fid9Prevented, true);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(fetchLog.length, 2, 'fetched fid-9 HTML + body external widget JS');
+    assert.strictEqual(doc.title, '茶馆 - 南+');
+    assert.strictEqual(mainStyleAppends, 1);
+    assert.ok(executedScripts.some((c) => c === 'var fid = 9;'), 'var script ran globally');
+    assert.ok(executedScripts.some((c) => c.includes('(function(){') && c.includes('const pm = 1;')), 'const/let wrapped in IIFE');
+    const hydratedMenuShow = doc.getElementById('menu_show');
+    assert.ok(hydratedMenuShow && hydratedMenuShow.textContent.includes('face077.gif'), 'document.write rendered smiles directly inside #menu_show slot!');
+    const hydratedWidget = doc.getElementById('index_widget');
+    assert.ok(hydratedWidget && hydratedWidget.textContent.includes('WIDGET_LOADED'), 'body external cache script rendered via document.write into #index_widget slot!');
+    assert.strictEqual(sandbox.window.__spLoadFired, true, 'newly registered window.onload callback fired after Turbo hydration!');
+    assert.strictEqual(bodyEl.querySelectorAll('span[data-sp-script-slot]').length, 0, 'all temporary script slot spans cleaned up');
+
+    // D. Hover prefetch -> instant cache hit
+    (docListeners.pointerenter || []).forEach((fn) => fn({ target: linkU }));
+    await new Promise((r) => setTimeout(r, 90));
+    assert.strictEqual(fetchLog.length, 3);
+    (docListeners.click || []).forEach((fn) => fn({ target: linkU, button: 0, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.strictEqual(fetchLog.length, 3, 'hover-prefetched click used 0 extra fetches');
+    assert.strictEqual(htmlEl.getAttribute('data-sp-page'), 'fixed');
+
+    // E. popstate restores cache & scrollY (and body widget JS is served from externalScriptCache -> 0 extra fetches!)
+    locObj.href = 'https://www.spring-plus.net/thread.php?fid-9.html';
+    locObj.pathname = '/thread.php';
+    locObj.search = '?fid-9.html';
+    (winListeners.popstate || []).forEach((fn) => fn({ state: { spTurbo: true, scrollY: 360 } }));
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(fetchLog.length, 3, 'Back nav hit BOTH page cache AND externalScriptCache (0 extra fetches)!');
+    assert.ok(doc.getElementById('index_widget').textContent.includes('WIDGET_LOADED'), 'cached body widget JS re-executed cleanly on revisit!');
+    assert.deepStrictEqual(scrollLog[scrollLog.length - 1], [0, 360]);
+
+    // F. pointerdown head-start joins inflightPrefetch with 0 duplicate fetches
+    const linkRead = new MockEl('a', { attrs: { href: 'read.php?tid-3028472.html' }, textContent: '测试帖' });
+    bodyEl.appendChild(linkRead);
+    (docListeners.pointerdown || []).forEach((fn) => fn({ target: linkRead, button: 0 }));
+    (docListeners.click || []).forEach((fn) => fn({ target: linkRead, button: 0, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(fetchLog.length, 4);
+
+    // G. Same-URL click bypasses cache
+    (docListeners.click || []).forEach((fn) => fn({ target: linkRead, button: 0, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(fetchLog.length, 5);
+
+    // H & I. Prev/Next topic via HTTP 302 and <meta refresh>
+    (docListeners.click || []).forEach((fn) => fn({ target: linkPrevTopic, button: 0, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.strictEqual(locObj.href, 'https://www.spring-plus.net/read.php?tid=3029125');
+    (docListeners.click || []).forEach((fn) => fn({ target: linkNextTopic, button: 0, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(locObj.href, 'https://www.spring-plus.net/read.php?tid=3029127');
+
+    // J. plugin.php tasks & cross-page #hash preservation
+    let tasksOk = false;
+    (docListeners.click || []).forEach((fn) => fn({ target: linkTasks, button: 0, defaultPrevented: false, preventDefault() { tasksOk = true; } }));
+    assert.strictEqual(tasksOk, true);
+    await new Promise((r) => setTimeout(r, 30));
+    const linkHash = new MockEl('a', { attrs: { href: 'read.php?tid=3029127#floor5' }, textContent: '楼层' });
+    bodyEl.appendChild(linkHash);
+    (docListeners.click || []).forEach((fn) => fn({ target: linkHash, button: 0, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(locObj.href.endsWith('#floor5'));
+
+    // K & L. In-place buytopic unlock + duplicate error page
+    const buyBtn = new MockEl('input', { attrs: { type: 'button', value: '愿意购买,我买,我付钱', onclick: "location.href='job.php?action=buytopic&tid=2535702&pid=tpc&verify=8e7bf918'" } });
+    buyBtn.value = '愿意购买,我买,我付钱';
+    bodyEl.appendChild(buyBtn);
+    win.scrollY = 640;
+    let buyStopped = false;
+    (docListeners.click || []).forEach((fn) => fn({ target: buyBtn, button: 0, defaultPrevented: false, preventDefault() {}, stopImmediatePropagation() { buyStopped = true; } }));
+    assert.strictEqual(buyStopped, true);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(locObj.href, 'https://www.spring-plus.net/read.php?tid=2535702');
+    assert.strictEqual(doc.title, '已解锁帖子 - 南+');
+    assert.deepStrictEqual(scrollLog[scrollLog.length - 1], [0, 640]);
+
+    const dupBuyBtn = new MockEl('input', { attrs: { type: 'button', value: '愿意购买,我买,我付钱', onclick: "location.href='job.php?action=buytopic&tid=2535702&dup=1'" } });
+    dupBuyBtn.value = '愿意购买,我买,我付钱';
+    bodyEl.appendChild(dupBuyBtn);
+    (docListeners.click || []).forEach((fn) => fn({ target: dupBuyBtn, button: 0, defaultPrevented: false, preventDefault() {}, stopImmediatePropagation() {} }));
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(doc.title, '您已经购买此帖 - 南+');
+
+    // M. u.php 回复 / 收藏 tabs
+    for (const uTab of [linkUReply, linkUReply2, linkUFavor]) {
+        let ok = false;
+        (docListeners.click || []).forEach((fn) => fn({ target: uTab, button: 0, defaultPrevented: false, preventDefault() { ok = true; } }));
+        assert.strictEqual(ok, true, `u.php tab ${uTab.getAttribute('href')} intercepted`);
+        await new Promise((r) => setTimeout(r, 20));
+        assert.strictEqual(htmlEl.getAttribute('data-sp-page'), 'fixed');
+    }
+
+    // N. profile.php lifts body-embedded <style> into <head> before swap
+    (docListeners.click || []).forEach((fn) => fn({ target: linkProfile, button: 0, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.strictEqual(doc.title, '设置中心 - 南+');
+    assert.ok(headEl.querySelectorAll('style[data-sp-site-style="1"]').some((s) => s.textContent.includes('#set-content')));
+    assert.strictEqual(bodyEl.querySelectorAll('style').length, 0);
+    assert.strictEqual(mainStyleAppends, 1);
+
+    // O. Submitting search.php POST form runs via Turbo with 0ms white flash, while post.php form stays native!
+    const searchForm = new MockEl('form', { attrs: { action: 'search.php', method: 'post' } });
+    const kwInput = new MockEl('input', { attrs: { type: 'text', name: 'keyword', value: 'RPG' } });
+    kwInput.name = 'keyword'; kwInput.type = 'text'; kwInput.value = 'RPG';
+    const stepInput = new MockEl('input', { attrs: { type: 'hidden', name: 'step', value: '2' } });
+    stepInput.name = 'step'; stepInput.type = 'hidden'; stepInput.value = '2';
+    searchForm.appendChild(kwInput);
+    searchForm.appendChild(stepInput);
+    bodyEl.appendChild(searchForm);
+
+    let searchSubmitPrevented = false;
+    (docListeners.submit || []).forEach((fn) => fn({ target: searchForm, defaultPrevented: false, preventDefault() { searchSubmitPrevented = true; } }));
+    assert.strictEqual(searchSubmitPrevented, true, 'search.php form submit MUST be Turbo-intercepted');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(doc.title, '搜索结果: RPG - 南+', 'search POST results swapped in-place with zero flash');
+    assert.strictEqual(locObj.href, 'https://www.spring-plus.net/search.php?step=2&sid=99');
+    assert.strictEqual(htmlEl.getAttribute('data-sp-path'), 'search');
+    assert.ok(fetchLog.some((x) => x.includes('POST:') && x.includes('keyword=RPG')), 'POST body serialized form fields accurately');
+    assert.strictEqual(mainStyleAppends, 1, 'Main dark stylesheet STILL untouched after search submit!');
+
+    const postForm = new MockEl('form', { attrs: { action: 'post.php', method: 'post' } });
+    let postSubmitPrevented = false;
+    (docListeners.submit || []).forEach((fn) => fn({ target: postForm, defaultPrevented: false, preventDefault() { postSubmitPrevented = true; } }));
+    assert.strictEqual(postSubmitPrevented, false, 'post.php reply/new-topic form MUST NOT be intercepted');
+
+    console.log('[PASS] Suite 5: Turbo nav, search.php POST submit, document.write slots, body JS replay, onload flush, prefetch, prev/next, buytopic & profile.php');
+}
+
+// ============================================================
+// Suite 6: Broken Avatar & Post Content Image Fallback + Retry
+// ============================================================
+function runBrokenImageTests() {
+    class MockStyle {
+        constructor() { this._props = {}; }
+        setProperty(k, v) { this._props[k] = v; }
+        getPropertyValue(k) { return this._props[k] || ''; }
+        removeProperty(k) { delete this._props[k]; }
+    }
+    class MockEl {
+        constructor(tag, opts = {}) {
+            this.nodeType = 1;
+            this.tagName = tag.toUpperCase();
+            this.id = opts.id || '';
+            this.className = opts.className || '';
+            this._attrs = Object.assign({}, opts.attrs || {});
+            if (this.id) this._attrs.id = this.id;
+            this.style = new MockStyle();
+            this.childNodes = [];
+            this.parentNode = null;
+            this.textContent = opts.textContent || '';
+            this.innerHTML = '';
+            this.src = this._attrs.src || '';
+            this.complete = Boolean(opts.complete);
+            this.naturalWidth = typeof opts.naturalWidth === 'number' ? opts.naturalWidth : 100;
+            this._listeners = {};
+            this.classList = {
+                contains: (c) => this.className.split(/\s+/).filter(Boolean).includes(c),
+                add: (c) => { if (!this.classList.contains(c)) this.className = (this.className + ' ' + c).trim(); }
+            };
+        }
+        get isConnected() { return true; }
+        get nextSibling() {
+            if (!this.parentNode) return null;
+            const i = this.parentNode.childNodes.indexOf(this);
+            return (i >= 0 && i + 1 < this.parentNode.childNodes.length) ? this.parentNode.childNodes[i + 1] : null;
+        }
+        setAttribute(k, v) { this._attrs[k] = String(v); if (k === 'id') this.id = String(v); if (k === 'src') this.src = String(v); }
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null; }
+        hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k); }
+        removeAttribute(k) { delete this._attrs[k]; }
+        appendChild(c) { c.parentNode = this; this.childNodes.push(c); return c; }
+        insertBefore(c, ref) {
+            c.parentNode = this;
+            const i = this.childNodes.indexOf(ref);
+            if (i >= 0) this.childNodes.splice(i, 0, c); else this.childNodes.push(c);
+            return c;
+        }
+        remove() {
+            if (this.parentNode) {
+                const i = this.parentNode.childNodes.indexOf(this);
+                if (i >= 0) this.parentNode.childNodes.splice(i, 1);
+                this.parentNode = null;
+            }
+        }
+        addEventListener(t, fn) { if (!this._listeners[t]) this._listeners[t] = []; this._listeners[t].push(fn); }
+        removeEventListener(t, fn) { if (this._listeners[t]) this._listeners[t] = this._listeners[t].filter((x) => x !== fn); }
+        dispatch(t, ev = {}) { (this._listeners[t] || []).slice().forEach((fn) => fn(ev)); }
+        matches(sel) {
+            return sel.split(',').map((s) => s.trim()).some((p) => {
+                if (p === '[id^="att_"]') return this.id.startsWith('att_');
+                if (p.startsWith('.')) return this.classList.contains(p.slice(1));
+                if (p.startsWith('#')) return this.id === p.slice(1);
+                return p.toUpperCase() === this.tagName;
+            });
+        }
+        closest(sel) {
+            let cur = this;
+            while (cur) { if (cur.matches(sel)) return cur; cur = cur.parentNode; }
+            return null;
+        }
+        querySelector(sel) { const a = this.querySelectorAll(sel); return a.length ? a[0] : null; }
+        querySelectorAll(sel) {
+            const out = [];
+            const walk = (n) => { for (const c of n.childNodes) { if (c.nodeType === 1) { if (sel === '*' || c.matches(sel)) out.push(c); walk(c); } } };
+            walk(this);
+            return out;
+        }
+    }
+
+    const docListeners = {};
+    const html = new MockEl('html');
+    const head = new MockEl('head');
+    const body = new MockEl('body');
+    html.appendChild(head);
+    html.appendChild(body);
+
+    // 1. Already-broken avatar (like 84F Fan-BB_2019032041925.gif)
+    const userPic = new MockEl('div', { className: 'user-pic' });
+    const brokenAvatar = new MockEl('img', {
+        className: 'pic',
+        attrs: { src: 'attachment/upload/19/Fan-BB_2019032041925.gif', alt: 'Fan-BB_2019032041925.gif' },
+        complete: true, naturalWidth: 0
+    });
+    userPic.appendChild(brokenAvatar);
+    body.appendChild(userPic);
+
+    // 2. Broken post content image (fails asynchronously via error event)
+    const tpc = new MockEl('div', { className: 'tpc_content' });
+    const brokenPostImg = new MockEl('img', {
+        attrs: { src: 'https://dead.example.com/pic.jpg', 'data-original-src': 'https://dead.example.com/pic.jpg' },
+        complete: false, naturalWidth: 0
+    });
+    tpc.appendChild(brokenPostImg);
+    body.appendChild(tpc);
+
+    // 3. CSS-replaced UI icon firing error -> MUST NOT be touched
+    const uiIcon = new MockEl('img', { attrs: { src: 'images/colorImagination/old.gif' }, complete: true, naturalWidth: 0 });
+    body.appendChild(uiIcon);
+
+    // 4. Dead decorative banner image outside content -> cleanly hidden
+    const deadBanner = new MockEl('img', { attrs: { src: 'https://ads.example.com/banner.gif' }, complete: true, naturalWidth: 0 });
+    body.appendChild(deadBanner);
+
+    const doc = {
+        readyState: 'loading', documentElement: html, head, body, styleSheets: [],
+        createElement: (t) => new MockEl(t),
+        getElementById: (id) => html.querySelector('#' + id),
+        querySelector: (sel) => html.querySelector(sel),
+        querySelectorAll: (sel) => html.querySelectorAll(sel),
+        addEventListener: (t, fn) => { if (!docListeners[t]) docListeners[t] = []; docListeners[t].push(fn); }
+    };
+    const sandbox = {
+        console, setTimeout, clearTimeout, URL, document: doc,
+        window: {
+            location: { href: 'https://www.spring-plus.net/read.php?tid-3011818.html', pathname: '/read.php', search: '?tid-3011818.html' },
+            localStorage: { getItem: () => null, setItem: () => {} },
+            matchMedia: () => ({ matches: true, addEventListener: () => {} }),
+            addEventListener: () => {}
+        },
+        GM_getValue: (_k, d) => d, GM_setValue: () => {}, GM_addStyle: () => {},
+        GM_registerMenuCommand: () => 1, GM_unregisterMenuCommand: () => {}
+    };
+
+    vm.createContext(sandbox);
+    vm.runInContext(source, sandbox, { filename: builtScriptPath });
+    doc.readyState = 'interactive';
+    (docListeners.DOMContentLoaded || []).forEach((fn) => fn());
+
+    // Assert 1: Already-broken avatar replaced cleanly with vector SVG & empty alt
+    assert.strictEqual(brokenAvatar.getAttribute('data-sp-img-fallback'), 'avatar');
+    assert.strictEqual(brokenAvatar.getAttribute('alt'), '', 'broken avatar alt text cleared (no vertical spike!)');
+    assert.ok(brokenAvatar.src.startsWith('data:image/svg+xml'), 'broken avatar swapped to vector SVG fallback');
+
+    // Assert 2: CSS-replaced forum icon protected from hiding
+    assert.strictEqual(uiIcon.getAttribute('data-sp-img-fallback'), null, 'CSS-replaced UI icon must NOT be hidden on error');
+
+    // Assert 3: Dead banner image silently hidden
+    assert.strictEqual(deadBanner.getAttribute('data-sp-img-fallback'), 'hidden');
+
+    // Assert 4: Async error on post image creates retry + open-original fallback card
+    (docListeners.error || []).forEach((fn) => fn({ target: brokenPostImg }));
+    assert.strictEqual(brokenPostImg.getAttribute('data-sp-img-fallback'), 'card');
+    const card = tpc.querySelector('.sp-img-fallback-card');
+    assert.ok(card, 'fallback card inserted right next to broken post image');
+    assert.ok(card.querySelector('.sp-img-fallback-host').textContent === 'dead.example.com');
+    const openLink = card.querySelector('.sp-img-open-link');
+    assert.strictEqual(openLink.target, '_blank', 'open original link opens in new tab');
+
+    // Assert 5: Clicking retry button retries with cache-buster + no-referrer and restores image upon load!
+    const retryBtn = card.querySelector('.sp-img-retry-btn');
+    retryBtn.dispatch('click', { preventDefault() {}, stopPropagation() {} });
+    assert.ok(brokenPostImg.src.includes('_sp_retry='), 'retry updates image src with cache-buster');
+    assert.strictEqual(brokenPostImg.referrerPolicy, 'no-referrer');
+    brokenPostImg.naturalWidth = 640;
+    brokenPostImg.dispatch('load');
+    assert.strictEqual(brokenPostImg.getAttribute('data-sp-img-fallback'), null, 'successful retry restores image');
+    assert.strictEqual(tpc.querySelector('.sp-img-fallback-card'), null, 'successful retry removes fallback card');
+
+    console.log('[PASS] Suite 6: Broken avatar SVG fallback, post image retry/link card & CSS icon protection');
+}
+
+(async () => {
+    runStaticAudit();
+    runPerfAndModColumnTests();
+    runCollapsePersistenceTests();
+    runStylesheetCompilerTests();
+    await runTurboNavigationTests();
+    runBrokenImageTests();
+    console.log('\nALL 6 SPRING_PLUS_DARK TEST SUITES PASSED!');
+})().catch((err) => {
+    console.error(err);
+    process.exit(1);
+});
