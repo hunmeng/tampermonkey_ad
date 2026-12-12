@@ -70,13 +70,29 @@ ${D} .user-pic img,${D} .avatar img,${D} img.pic{background:var(--sp-bg-elevated
 ${D} #fav-fid,${D} #shortcutforum,${D} #shortcutforum li{background:transparent!important;color:var(--sp-text-secondary)!important}
 ${D} #shortcutforum li a{color:var(--sp-link-soft)!important}
 
-/* 公告栏与面包屑 #breadcrumbs */
-${D} #breadcrumbs{background:var(--sp-bg-notice)!important;color:var(--sp-text-primary)!important;border:1px solid var(--sp-border)!important;border-left:3px solid var(--sp-accent)!important;border-radius:8px!important;margin:8px 0!important;padding:2px 10px!important;min-height:28px!important;line-height:26px!important;box-sizing:border-box!important}
-${D} #breadcrumbs .crumbs-item{background:transparent!important;color:var(--sp-text-secondary)!important;padding-right:4px!important;margin-right:2px!important}
-${D} #breadcrumbs a.crumbs-item+.crumbs-item::before,${D} #breadcrumbs .crumbs-item+.crumbs-item.current::before{content:"›";color:var(--sp-text-muted);margin:0 7px 0 3px}
+/* 公告栏与面包屑 #breadcrumbs（36px Flex 垂直居中，清除 home 图标内联 margin-top:6px 与 1.3em 不对称留白） */
+${D} .bdbA{width:100%!important;margin:0!important;padding:0!important;box-sizing:border-box!important}
+${D} #breadcrumbs{display:flex!important;align-items:center!important;flex-wrap:nowrap!important;width:100%!important;height:36px!important;min-height:36px!important;margin:8px 0!important;padding:0 12px 0 14px!important;line-height:1!important;background:var(--sp-bg-notice)!important;color:var(--sp-text-primary)!important;border:1px solid var(--sp-border)!important;box-shadow:inset 3px 0 0 0 var(--sp-accent)!important;border-radius:8px!important;overflow:hidden!important;box-sizing:border-box!important}
+${D} #breadcrumbs>.fl,${D} #breadcrumbs>img,${D} #breadcrumbs>a:first-child:not(.crumbs-item){float:none!important;display:inline-flex!important;align-items:center!important;margin:0 8px 0 0!important;padding:0!important;flex-shrink:0!important}
+${D} #breadcrumbs>span.crumbs-item:first-child{margin-right:8px!important}
+${D} #breadcrumbs img[src*="home"]{display:block!important;margin:0!important;padding:0!important;flex-shrink:0!important}
+${D} #breadcrumbs .crumbs-item{float:none!important;display:inline-flex!important;align-items:center!important;height:auto!important;line-height:1.25!important;background:transparent!important;background-image:none!important;color:var(--sp-text-secondary)!important;padding:0!important;margin:0!important;white-space:nowrap!important;flex-shrink:0!important}
+${D} #breadcrumbs .crumbs-item.current{flex:0 1 auto!important;min-width:0!important;overflow:hidden!important}
+${D} #breadcrumbs .crumbs-item i{display:none!important}
+${D} #breadcrumbs a.crumbs-item+.crumbs-item::before,${D} #breadcrumbs .crumbs-item+.crumbs-item.current::before{content:"›";color:var(--sp-text-muted);margin:0 8px!important;font-weight:400!important;flex-shrink:0!important}
 ${D} #breadcrumbs .crumbs-item strong,${D} #breadcrumbs .crumbs-item.current a,${D} #breadcrumbs a.crumbs-item:first-child{color:var(--sp-text-heading)!important}
+${D} #breadcrumbs .crumbs-item strong{display:block!important;overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important;min-width:0!important}
+${D} #breadcrumbs .crumbs-item.current>a{display:inline-flex!important;align-items:center!important;flex-shrink:0!important}
+${D} #breadcrumbs img:not([src*="home"]):not([src*="menu-down"]){display:block!important;margin:0 0 0 6px!important;flex-shrink:0!important}
+${D} #breadcrumbs>.fr,${D} #breadcrumbs>form{float:none!important;display:inline-flex!important;align-items:center!important;gap:6px!important;margin:0 0 0 auto!important;padding:0!important;height:auto!important;flex-shrink:0!important}
+${D} #breadcrumbs .fr form{display:inline-flex!important;align-items:center!important;gap:6px!important;margin:0!important;padding:0!important}
+${D} #breadcrumbs .abtn{display:inline-flex!important;align-items:center!important;justify-content:center!important;gap:4px!important;height:24px!important;line-height:1!important;padding:0 10px!important;margin:0!important;font-size:12px!important;font-weight:500!important;white-space:nowrap!important;box-sizing:border-box!important}
+${D} #breadcrumbs .abtn img{display:block!important;margin:0!important;flex-shrink:0!important}
 ${D} #breadcrumbs #notice,${D} #breadcrumbs #notice0,${D} #breadcrumbs #notice ul,${D} #breadcrumbs #notice li,${D} #breadcrumbs #notice a{background:transparent!important;border:0!important}
-${D} #breadcrumbs #notice a{padding-left:2px!important}
+${D} #breadcrumbs #notice{flex:1 1 auto!important;min-width:0!important;height:18px!important;padding:0!important;margin:0 0 0 12px!important;display:flex!important;align-items:center!important;overflow:hidden!important}
+${D} #breadcrumbs #notice0{width:100%!important;height:18px!important;line-height:18px!important}
+${D} #breadcrumbs #notice li{line-height:18px!important;height:18px!important;margin-right:14px!important}
+${D} #breadcrumbs #notice a{padding-left:2px!important;margin-left:0!important}
 ${D} #breadcrumbs #notice li a::before{content:"▸";color:var(--sp-accent);margin-right:4px;font-size:11px}
 `;
 }

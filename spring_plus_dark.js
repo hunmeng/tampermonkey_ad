@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Spring-Plus / South-Plus 深色模式 (南+ 极速零白闪暗黑主题)
 // @namespace    http://tampermonkey.net/
-// @version      4.3.0
+// @version      1.0.0
 // @description  为 spring-plus.net / south-plus.net（南+ Pu!mdHd colorImagination 主题）打造的极致流畅、零白闪全站深色模式：内置悬停预加载 + 无刷新无缝切页（彻底根治跨页白屏闪烁并大幅提速）、极简高性能 CSS 引擎（零 GPU 滤镜/零 :has()/零流式监听卡顿）、规则级自动暗化全站子页（u.php/设置/消息/搜索）、首帧原生 CSS 替换全部白底图标、宽屏自适应、现代胶囊分页、空版主列折叠、失效图片兜底与板块公告/置顶帖自动收起及本地记忆。
 // @author       Tampermonkey Script Expert
 // @github       https://github.com/hunmeng/tampermonkey_ad
@@ -368,14 +368,39 @@
         const loadedExternalScripts = new Set();
         const externalScriptCache = new Map();
 
-        function execMainWorldScript(code) {
-            if (!code || !document.body) return;
+        function execMainWorldScript(code, allowEarly) {
+            const target = document.body || (allowEarly ? (document.head || document.documentElement) : null);
+            if (!code || !target) return;
             try {
                 const el = document.createElement('script');
                 el.textContent = code;
-                document.body.appendChild(el);
+                target.appendChild(el);
                 el.remove();
             } catch (_) { /* ignore non-critical inline script errors */ }
+        }
+
+        let compatShimInstalled = false;
+        function installEarlyCompatShims() {
+            if (compatShimInstalled) return;
+            compatShimInstalled = true;
+            // 拦截站点旧版 post.js:209 的 window.onunload 赋值并转发至 onpagehide，消除现代 Chrome Permissions-Policy Violation 刷屏
+            execMainWorldScript(`(function(){
+                try {
+                    if (window.__spUnloadShim || !('onpagehide' in window)) return;
+                    window.__spUnloadShim = true;
+                    var h = null;
+                    Object.defineProperty(window, 'onunload', {
+                        configurable: true,
+                        enumerable: true,
+                        get: function() { return h; },
+                        set: function(v) {
+                            if (h && window.onpagehide === h) window.onpagehide = null;
+                            h = typeof v === 'function' ? v : null;
+                            if (h) window.onpagehide = h;
+                        }
+                    });
+                } catch (_) {}
+            })();`, true);
         }
 
         function loadExternalScriptOnce(absUrl) {
@@ -621,8 +646,19 @@
         }
 
         function runInlineCodeInSlot(rawCode, slotIdx) {
-            const code = (rawCode || '').trim();
+            let code = (rawCode || '').trim();
             if (!code) return;
+            // 跳过 Cloudflare 首屏一次性 beacon，避免每次切页重复插入隐藏 iframe
+            if (code.includes('__CF$cv$params') || code.includes('/cdn-cgi/challenge-platform/')) return;
+            // jQuery 已在首屏加载并释放 $，二次切页直接重跑 $.noConflict() 会报 undefined.noConflict
+            const noConflictMatch = code.match(/^(?:window\.)?\$\.noConflict\s*\(([^)]*)\)\s*;?$/);
+            if (noConflictMatch) {
+                code = `if(typeof window.$==='function'&&typeof window.$.noConflict==='function'){window.$.noConflict(${noConflictMatch[1]});}`;
+            }
+            // 站点旧版 post.js 注册 window.onunload 在现代 Chrome 会触发 Permissions-Policy Violation，平滑转为 onpagehide
+            if (code.includes('window.onunload')) {
+                code = code.replace(/\bwindow\.onunload\s*=/g, 'window.onpagehide =');
+            }
             const hasBlockScoped = /\b(const|let)\s+[a-zA-Z_$]/.test(code);
             const runnable = hasBlockScoped ? `(function(){\n${code}\n})();` : code;
             const useWriteShim = slotIdx >= 0;
@@ -721,6 +757,7 @@
         }
 
         return {
+            installEarlyCompatShims,
             recordInitialResources,
             syncHeadStylesheets,
             resetRuntimeState,
@@ -1224,9 +1261,15 @@
             return api;
         }
 
+        function bootStart() {
+            runtime.installEarlyCompatShims();
+            return api;
+        }
+
         function start() {
             if (started) return api;
             started = true;
+            runtime.installEarlyCompatShims();
             runtime.recordInitialResources(isOwnedStyle);
             bindEvents();
             return api;
@@ -1234,6 +1277,7 @@
 
         const api = {
             use,
+            bootStart,
             start,
             navigate,
             prefetch,
@@ -1362,6 +1406,7 @@
 
         function bootStart() {
             const ctx = makeCtx();
+            if (turbo && typeof turbo.bootStart === 'function') turbo.bootStart();
             if (theme && typeof theme.bootStart === 'function') theme.bootStart(ctx);
             for (let i = 0; i < components.length; i++) {
                 const comp = components[i];
@@ -1676,7 +1721,7 @@
         group_member: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="5.5" r="2.6" fill="rgba(148,163,184,0.2)" stroke="#94a3b8" stroke-width="1.3"/><path d="M3.2 13.5c.6-2.5 2.4-3.9 4.8-3.9s4.2 1.4 4.8 3.9" fill="none" stroke="#94a3b8" stroke-width="1.3" stroke-linecap="round"/></svg>'),
         cate_fold: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M4.2 9.8L8 6l3.8 3.8" fill="none" stroke="#8c97ac" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>'),
         cate_open: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M4.2 6.2L8 10l3.8-3.8" fill="none" stroke="#8c97ac" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>'),
-        home: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 16 16"><path d="M2.5 7.5L8 2.8l5.5 4.7V13.5a.8.8 0 0 1-.8.8H9.8V10H6.2v4.3H3.3a.8.8 0 0 1-.8-.8V7.5z" fill="rgba(138,180,248,0.16)" stroke="#8ab4f8" stroke-width="1.3" stroke-linejoin="round"/></svg>'),
+        home: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 16 16"><path d="M2.5 7L8 2.3l5.5 4.7V13a.8.8 0 0 1-.8.8H9.8V9.6H6.2v4.2H3.3a.8.8 0 0 1-.8-.8V7z" fill="rgba(138,180,248,0.16)" stroke="#8ab4f8" stroke-width="1.3" stroke-linejoin="round"/></svg>'),
         notice: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M2.5 6.8v2.4c0 .6.4 1 1 1h1.7l3.8 2.6c.4.3 1 0 1-.5V3.7c0-.5-.6-.8-1-.5L5.2 5.8H3.5c-.6 0-1 .4-1 1z" fill="rgba(245,158,11,0.2)" stroke="#f59e0b" stroke-width="1.3" stroke-linejoin="round"/><path d="M12.2 5.8a3.2 3.2 0 0 1 0 4.4" fill="none" stroke="#f59e0b" stroke-width="1.4" stroke-linecap="round"/></svg>'),
         edit: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 16 16"><path d="M11.4 2.6l2 2L5.5 12.5 2.5 13.5l1-3 7.9-7.9z" fill="none" stroke="#8ab4f8" stroke-width="1.4" stroke-linejoin="round"/></svg>'),
         pm: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 16 16"><rect x="2" y="3.5" width="12" height="9" rx="1.6" fill="none" stroke="#79c0ff" stroke-width="1.3"/><path d="M2.6 4.5L8 8.6l5.4-4.1" fill="none" stroke="#79c0ff" stroke-width="1.3" stroke-linecap="round"/></svg>'),
@@ -1823,13 +1868,29 @@
     ${D} #fav-fid,${D} #shortcutforum,${D} #shortcutforum li{background:transparent!important;color:var(--sp-text-secondary)!important}
     ${D} #shortcutforum li a{color:var(--sp-link-soft)!important}
 
-    /* 公告栏与面包屑 #breadcrumbs */
-    ${D} #breadcrumbs{background:var(--sp-bg-notice)!important;color:var(--sp-text-primary)!important;border:1px solid var(--sp-border)!important;border-left:3px solid var(--sp-accent)!important;border-radius:8px!important;margin:8px 0!important;padding:2px 10px!important;min-height:28px!important;line-height:26px!important;box-sizing:border-box!important}
-    ${D} #breadcrumbs .crumbs-item{background:transparent!important;color:var(--sp-text-secondary)!important;padding-right:4px!important;margin-right:2px!important}
-    ${D} #breadcrumbs a.crumbs-item+.crumbs-item::before,${D} #breadcrumbs .crumbs-item+.crumbs-item.current::before{content:"›";color:var(--sp-text-muted);margin:0 7px 0 3px}
+    /* 公告栏与面包屑 #breadcrumbs（36px Flex 垂直居中，清除 home 图标内联 margin-top:6px 与 1.3em 不对称留白） */
+    ${D} .bdbA{width:100%!important;margin:0!important;padding:0!important;box-sizing:border-box!important}
+    ${D} #breadcrumbs{display:flex!important;align-items:center!important;flex-wrap:nowrap!important;width:100%!important;height:36px!important;min-height:36px!important;margin:8px 0!important;padding:0 12px 0 14px!important;line-height:1!important;background:var(--sp-bg-notice)!important;color:var(--sp-text-primary)!important;border:1px solid var(--sp-border)!important;box-shadow:inset 3px 0 0 0 var(--sp-accent)!important;border-radius:8px!important;overflow:hidden!important;box-sizing:border-box!important}
+    ${D} #breadcrumbs>.fl,${D} #breadcrumbs>img,${D} #breadcrumbs>a:first-child:not(.crumbs-item){float:none!important;display:inline-flex!important;align-items:center!important;margin:0 8px 0 0!important;padding:0!important;flex-shrink:0!important}
+    ${D} #breadcrumbs>span.crumbs-item:first-child{margin-right:8px!important}
+    ${D} #breadcrumbs img[src*="home"]{display:block!important;margin:0!important;padding:0!important;flex-shrink:0!important}
+    ${D} #breadcrumbs .crumbs-item{float:none!important;display:inline-flex!important;align-items:center!important;height:auto!important;line-height:1.25!important;background:transparent!important;background-image:none!important;color:var(--sp-text-secondary)!important;padding:0!important;margin:0!important;white-space:nowrap!important;flex-shrink:0!important}
+    ${D} #breadcrumbs .crumbs-item.current{flex:0 1 auto!important;min-width:0!important;overflow:hidden!important}
+    ${D} #breadcrumbs .crumbs-item i{display:none!important}
+    ${D} #breadcrumbs a.crumbs-item+.crumbs-item::before,${D} #breadcrumbs .crumbs-item+.crumbs-item.current::before{content:"›";color:var(--sp-text-muted);margin:0 8px!important;font-weight:400!important;flex-shrink:0!important}
     ${D} #breadcrumbs .crumbs-item strong,${D} #breadcrumbs .crumbs-item.current a,${D} #breadcrumbs a.crumbs-item:first-child{color:var(--sp-text-heading)!important}
+    ${D} #breadcrumbs .crumbs-item strong{display:block!important;overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important;min-width:0!important}
+    ${D} #breadcrumbs .crumbs-item.current>a{display:inline-flex!important;align-items:center!important;flex-shrink:0!important}
+    ${D} #breadcrumbs img:not([src*="home"]):not([src*="menu-down"]){display:block!important;margin:0 0 0 6px!important;flex-shrink:0!important}
+    ${D} #breadcrumbs>.fr,${D} #breadcrumbs>form{float:none!important;display:inline-flex!important;align-items:center!important;gap:6px!important;margin:0 0 0 auto!important;padding:0!important;height:auto!important;flex-shrink:0!important}
+    ${D} #breadcrumbs .fr form{display:inline-flex!important;align-items:center!important;gap:6px!important;margin:0!important;padding:0!important}
+    ${D} #breadcrumbs .abtn{display:inline-flex!important;align-items:center!important;justify-content:center!important;gap:4px!important;height:24px!important;line-height:1!important;padding:0 10px!important;margin:0!important;font-size:12px!important;font-weight:500!important;white-space:nowrap!important;box-sizing:border-box!important}
+    ${D} #breadcrumbs .abtn img{display:block!important;margin:0!important;flex-shrink:0!important}
     ${D} #breadcrumbs #notice,${D} #breadcrumbs #notice0,${D} #breadcrumbs #notice ul,${D} #breadcrumbs #notice li,${D} #breadcrumbs #notice a{background:transparent!important;border:0!important}
-    ${D} #breadcrumbs #notice a{padding-left:2px!important}
+    ${D} #breadcrumbs #notice{flex:1 1 auto!important;min-width:0!important;height:18px!important;padding:0!important;margin:0 0 0 12px!important;display:flex!important;align-items:center!important;overflow:hidden!important}
+    ${D} #breadcrumbs #notice0{width:100%!important;height:18px!important;line-height:18px!important}
+    ${D} #breadcrumbs #notice li{line-height:18px!important;height:18px!important;margin-right:14px!important}
+    ${D} #breadcrumbs #notice a{padding-left:2px!important;margin-left:0!important}
     ${D} #breadcrumbs #notice li a::before{content:"▸";color:var(--sp-accent);margin-right:4px;font-size:11px}
     `;
     }
@@ -3246,7 +3307,7 @@
                     <div class="sp-set-header">
                         <div class="sp-set-title-wrap">
                             <span class="sp-set-title">南+ 深色模式设置</span>
-                            <span class="sp-set-ver">v4.3</span>
+                            <span class="sp-set-ver">v1.0.0</span>
                         </div>
                         <button type="button" class="sp-set-close" data-sp-action="close" aria-label="关闭设置">×</button>
                     </div>

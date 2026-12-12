@@ -5,14 +5,39 @@ function createPhpwindRuntime() {
     const loadedExternalScripts = new Set();
     const externalScriptCache = new Map();
 
-    function execMainWorldScript(code) {
-        if (!code || !document.body) return;
+    function execMainWorldScript(code, allowEarly) {
+        const target = document.body || (allowEarly ? (document.head || document.documentElement) : null);
+        if (!code || !target) return;
         try {
             const el = document.createElement('script');
             el.textContent = code;
-            document.body.appendChild(el);
+            target.appendChild(el);
             el.remove();
         } catch (_) { /* ignore non-critical inline script errors */ }
+    }
+
+    let compatShimInstalled = false;
+    function installEarlyCompatShims() {
+        if (compatShimInstalled) return;
+        compatShimInstalled = true;
+        // 拦截站点旧版 post.js:209 的 window.onunload 赋值并转发至 onpagehide，消除现代 Chrome Permissions-Policy Violation 刷屏
+        execMainWorldScript(`(function(){
+            try {
+                if (window.__spUnloadShim || !('onpagehide' in window)) return;
+                window.__spUnloadShim = true;
+                var h = null;
+                Object.defineProperty(window, 'onunload', {
+                    configurable: true,
+                    enumerable: true,
+                    get: function() { return h; },
+                    set: function(v) {
+                        if (h && window.onpagehide === h) window.onpagehide = null;
+                        h = typeof v === 'function' ? v : null;
+                        if (h) window.onpagehide = h;
+                    }
+                });
+            } catch (_) {}
+        })();`, true);
     }
 
     function loadExternalScriptOnce(absUrl) {
@@ -258,8 +283,19 @@ function createPhpwindRuntime() {
     }
 
     function runInlineCodeInSlot(rawCode, slotIdx) {
-        const code = (rawCode || '').trim();
+        let code = (rawCode || '').trim();
         if (!code) return;
+        // 跳过 Cloudflare 首屏一次性 beacon，避免每次切页重复插入隐藏 iframe
+        if (code.includes('__CF$cv$params') || code.includes('/cdn-cgi/challenge-platform/')) return;
+        // jQuery 已在首屏加载并释放 $，二次切页直接重跑 $.noConflict() 会报 undefined.noConflict
+        const noConflictMatch = code.match(/^(?:window\.)?\$\.noConflict\s*\(([^)]*)\)\s*;?$/);
+        if (noConflictMatch) {
+            code = `if(typeof window.$==='function'&&typeof window.$.noConflict==='function'){window.$.noConflict(${noConflictMatch[1]});}`;
+        }
+        // 站点旧版 post.js 注册 window.onunload 在现代 Chrome 会触发 Permissions-Policy Violation，平滑转为 onpagehide
+        if (code.includes('window.onunload')) {
+            code = code.replace(/\bwindow\.onunload\s*=/g, 'window.onpagehide =');
+        }
         const hasBlockScoped = /\b(const|let)\s+[a-zA-Z_$]/.test(code);
         const runnable = hasBlockScoped ? `(function(){\n${code}\n})();` : code;
         const useWriteShim = slotIdx >= 0;
@@ -358,6 +394,7 @@ function createPhpwindRuntime() {
     }
 
     return {
+        installEarlyCompatShims,
         recordInitialResources,
         syncHeadStylesheets,
         resetRuntimeState,

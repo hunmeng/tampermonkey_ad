@@ -490,9 +490,15 @@ function createTurboEngine(options) {
         return api;
     }
 
+    function bootStart() {
+        runtime.installEarlyCompatShims();
+        return api;
+    }
+
     function start() {
         if (started) return api;
         started = true;
+        runtime.installEarlyCompatShims();
         runtime.recordInitialResources(isOwnedStyle);
         bindEvents();
         return api;
@@ -500,6 +506,7 @@ function createTurboEngine(options) {
 
     const api = {
         use,
+        bootStart,
         start,
         navigate,
         prefetch,

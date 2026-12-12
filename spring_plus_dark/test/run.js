@@ -267,6 +267,7 @@ function runPerfAndModColumnTests() {
     assert.ok(css.includes('form[data-sp-search-form="1"]>div[style*="text-align"]{display:flex!important') && css.includes('gap:14px!important') && !css.includes('width:148px!important;min-width:128px!important;text-align:right!important'), 'search.php uses symmetric 2-column left-aligned layout & spaced submit/reset buttons');
     assert.ok(css.includes('#editor-button :is(#wy_bold,') && css.includes('c_editor/resize_0.gif') && css.includes('textarea#textarea.textareaie6'), 'post.php editor toolbar dark icon inversion & resize SVG rules present');
     assert.ok(css.includes('#editor-content{position:static!important;display:flex!important;flex-wrap:wrap!important') && css.includes('#editor-tab{position:static!important') && css.includes('[data-sp-title-wrap="1"]') && css.includes('transform:scale(1.32)!important') && css.includes('box-sizing:content-box!important') && css.includes('i.sp-ed-break{flex-basis:100%!important'), 'post.php fixes tab/tool overlap, strips title double-box, and scales/re-layouts toolbar icons without clipping');
+    assert.ok(css.includes('#breadcrumbs{display:flex!important;align-items:center!important;flex-wrap:nowrap!important;width:100%!important;height:36px!important') && css.includes('#breadcrumbs>span.crumbs-item:first-child{margin-right:8px!important}') && css.includes('#breadcrumbs img[src*="home"]{display:block!important;margin:0!important') && css.includes('#breadcrumbs .abtn{display:inline-flex!important;align-items:center!important'), '#breadcrumbs centers home icon (strips inline margin-top:6px), adds 8px gap, and uses 36px flex alignment');
 
     console.log(`[PASS] Suite 2: 3,000+ node benchmark (${elapsed.toFixed(2)}ms) & empty mod column collapse`);
 }
@@ -982,6 +983,9 @@ async function runTurboNavigationTests() {
                 const menuShow = new MockEl('div', { id: 'menu_show' });
                 menuShow.appendChild(new MockEl('script', { textContent: 'document.write("<img src=\\"images/post/smile/smallface/face077.gif\\">");' }));
                 main.appendChild(menuShow);
+                main.appendChild(new MockEl('script', { textContent: '$.noConflict();' }));
+                main.appendChild(new MockEl('script', { textContent: 'window.__CF$cv$params={r:"x"};window.__spCfRan=true;' }));
+                main.appendChild(new MockEl('script', { textContent: 'window.onunload = function(){ window.__spSavedDraft = 1; };' }));
                 main.appendChild(new MockEl('script', { textContent: 'var fid = 9;' }));
                 main.appendChild(new MockEl('script', { textContent: 'const pm = 1;' }));
                 main.appendChild(new MockEl('script', { textContent: 'window.onload = function(){ window.__spLoadFired = true; };' }));
@@ -1021,6 +1025,7 @@ async function runTurboNavigationTests() {
 
     const win = {
         location: locObj,
+        onpagehide: null,
         scrollY: 120,
         scrollTo: (x, y) => scrollLog.push([x, y]),
         history: {
@@ -1103,6 +1108,13 @@ async function runTurboNavigationTests() {
 
     vm.createContext(sandbox);
     vm.runInContext(source, sandbox, { filename: builtScriptPath });
+    // Early document-start unload shim must redirect initial post.js:209 window.onunload -> window.onpagehide
+    const initPostUnloadFn = function () {};
+    win.onunload = initPostUnloadFn;
+    assert.strictEqual(win.__spUnloadShim, true, 'early unload compat shim installed at document-start');
+    assert.strictEqual(win.onpagehide, initPostUnloadFn, 'initial post.js:209 window.onunload redirected to window.onpagehide');
+    win.onunload = null;
+    assert.strictEqual(win.onpagehide, null, 'clearing window.onunload clears forwarded window.onpagehide');
     doc.readyState = 'interactive';
     (docListeners.DOMContentLoaded || []).forEach((fn) => fn());
 
@@ -1133,6 +1145,11 @@ async function runTurboNavigationTests() {
     const hydratedWidget = doc.getElementById('index_widget');
     assert.ok(hydratedWidget && hydratedWidget.textContent.includes('WIDGET_LOADED'), 'body external cache script rendered via document.write into #index_widget slot!');
     assert.strictEqual(sandbox.window.__spLoadFired, true, 'newly registered window.onload callback fired after Turbo hydration!');
+    assert.strictEqual(sandbox.window.__spCfRan, undefined, 'Cloudflare __CF$cv$params one-time beacon skipped on Turbo swap');
+    assert.strictEqual(typeof win.onpagehide, 'function', 'legacy post.js window.onunload safely upgraded to window.onpagehide');
+    assert.strictEqual(win.onunload, null, 'window.onunload not triggered during Turbo hydration');
+    assert.ok(!executedScripts.some((s) => s.trim() === '$.noConflict();'), 'bare $.noConflict() guarded to prevent undefined TypeError');
+    assert.ok(executedScripts.some((s) => s.includes("typeof window.$==='function'")), '$.noConflict() rewritten with safe guard');
     assert.strictEqual(bodyEl.querySelectorAll('span[data-sp-script-slot]').length, 0, 'all temporary script slot spans cleaned up');
     // PHPWind global singletons MUST be re-attached & reset so 帖子浏览记录/版块浏览记录 (sendmsg) & [更多] (showDefault) stay working!
     assert.strictEqual(bodyEl.firstChild, pwReadMenu, 'read.menu re-attached as document.body.firstChild (preceding #menu_face!)');

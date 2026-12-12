@@ -114,6 +114,7 @@ function createUiManager(options) {
 
     function bootStart() {
         const ctx = makeCtx();
+        if (turbo && typeof turbo.bootStart === 'function') turbo.bootStart();
         if (theme && typeof theme.bootStart === 'function') theme.bootStart(ctx);
         for (let i = 0; i < components.length; i++) {
             const comp = components[i];
