@@ -25,6 +25,24 @@
 - **🎨 现代宽屏布局与折叠记忆**：首页/板块/帖子/搜索结果页默认宽屏自适应（`u.php` / `profile.php` / `message.php` 等固定分栏页自动保持原版 920px，支持切换「宽屏 1240px / 超宽 1440px / 原版 920px」），胶囊分页栏与分类标签、空「版主」列自动折叠；板块公告与置顶帖支持一键收起/展开并本地记忆（第 2 页起不误折普通帖），并可在油猴菜单直接开启**默认自动收起公告 / 置顶**。
 - **🧠 反白防剧透与可视化设置中心**：自动暗化内联浅色背景、柔和提亮深色彩色字体并保留色相、保护帖子纯白反白防剧透文字（悬停可见）；精简整理油猴菜单为 6 项高频直达入口，并内置完整可视化**设置面板**（油猴菜单或右键点击右下角悬浮按钮打开，实时生效，支持一键清除版块折叠记忆与恢复默认），快捷键 `Alt + Shift + D` 即时切换深/浅色。
 
+### 效果图
+
+**首页（`index.php`）**：顶栏胶囊导航、四栏动态模块（最新讨论 / 最新回复 / 汉化区 / 求物）、可折叠分区与右下角悬浮按钮
+
+![首页](spring_plus_dark/docs/index.png)
+
+**版块列表（`thread.php`）**：热门版块胶囊、面包屑、公告与置顶帖自动收起、现代胶囊分页与「发新帖」按钮
+
+![版块列表](spring_plus_dark/docs/thread.png)
+
+**帖子阅读（`read.php`）**：上一主题 / 下一主题、胶囊分页、「回复」/「发新帖」按钮与暗色楼层卡片
+
+![帖子阅读](spring_plus_dark/docs/read.png)
+
+**发表帖子（`post.php`）**：暗色标题输入框、WindCode / 所见即所得编辑器工具栏与表情面板
+
+![发表帖子](spring_plus_dark/docs/post.png)
+
 - **发布产物（油猴直接安装/更新）**：`spring_plus_dark.js`
 - **AI 开发指引**：`spring_plus_dark/AGENTS.md`
 - **模块化源码与构建**：`spring_plus_dark/src/`
@@ -32,6 +50,6 @@
   # 修改 spring_plus_dark/src/ 源码后重新构建根目录 spring_plus_dark.js
   node spring_plus_dark/build.js
 
-  # 构建并运行全部 6 组自动化测试
+  # 构建并运行全部 7 组自动化测试
   node spring_plus_dark/build.js && node spring_plus_dark/test/run.js
   ```
