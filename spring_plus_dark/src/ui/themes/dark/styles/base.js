@@ -63,12 +63,17 @@ ${D} .guide li a:hover{background:var(--sp-bg-hover)!important;color:var(--sp-te
 ${D} .guide li.current a,${D} .guide li.current a:link,${D} .guide li.current a:visited,${D} #guide>#h_hack.current~li>a[href*="tasks"]{background:var(--sp-accent-soft)!important;color:var(--sp-accent)!important;border:1px solid rgba(88,166,255,.32)!important;border-radius:6px!important;box-sizing:border-box!important;font-weight:600!important}
 
 /* 用户信息栏 #infobox */
-${D} #infobox,${D} #profile-menubar{background:var(--sp-bg-surface)!important;color:var(--sp-text-primary)!important;border:1px solid var(--sp-border)!important;border-radius:8px!important;margin-top:6px!important;padding:8px 12px!important}
+${D} #infobox,${D} #profile-menubar{background:var(--sp-bg-surface)!important;color:var(--sp-text-primary)!important;border:1px solid var(--sp-border)!important;border-radius:8px!important;margin-top:6px!important;padding:8px 12px!important;box-sizing:border-box!important}
+${D} #infobox td:not(#user_info){vertical-align:middle!important}
 ${D} #infobox a.link5,${D} #infobox a.link5:link,${D} #infobox a.link5:visited{color:var(--sp-link)!important}
 ${D} #infobox img:not([src*="infobox-edit"]){border-radius:6px!important;box-sizing:border-box!important}
 ${D} .user-pic img,${D} .avatar img,${D} img.pic{background:var(--sp-bg-elevated)!important;border-radius:8px!important;border:1px solid var(--sp-border)!important;padding:2px!important;box-sizing:border-box!important}
-${D} #fav-fid,${D} #shortcutforum,${D} #shortcutforum li{background:transparent!important;color:var(--sp-text-secondary)!important}
-${D} #shortcutforum li a{color:var(--sp-link-soft)!important}
+${D} #fav-fid{display:flex!important;align-items:center!important;justify-content:flex-end!important;flex-wrap:wrap!important;gap:6px 8px!important;padding:0!important;margin:0!important;line-height:1.4!important;background:transparent!important;color:var(--sp-text-secondary)!important}
+${D} #shortcutname{float:none!important;margin:0!important;padding:0!important;font-size:12px!important;color:var(--sp-text-muted)!important;white-space:nowrap!important;flex-shrink:0!important}
+${D} #shortcutforum{display:flex!important;align-items:center!important;flex-wrap:wrap!important;gap:6px!important;margin:0!important;padding:0!important;list-style:none!important;background:transparent!important}
+${D} #shortcutforum li{float:none!important;display:inline-flex!important;align-items:center!important;padding:0!important;margin:0!important;background:transparent!important;background-image:none!important;font-size:0!important}
+${D} #shortcutforum li a,${D} #shortcutforum li a:link,${D} #shortcutforum li a:visited{display:inline-flex!important;align-items:center!important;height:24px!important;padding:0 9px!important;border-radius:6px!important;background:var(--sp-bg-alt)!important;border:1px solid var(--sp-border)!important;color:var(--sp-link-soft)!important;font-size:12px!important;font-weight:500!important;line-height:1!important;text-decoration:none!important;white-space:nowrap!important;box-sizing:border-box!important}
+${D} #shortcutforum li a:hover{background:var(--sp-accent-soft)!important;border-color:rgba(88,166,255,.35)!important;color:var(--sp-accent)!important;text-decoration:none!important}
 
 /* 公告栏与面包屑 #breadcrumbs（36px Flex 垂直居中，清除 home 图标内联 margin-top:6px 与 1.3em 不对称留白） */
 ${D} .bdbA{width:100%!important;margin:0!important;padding:0!important;box-sizing:border-box!important}
