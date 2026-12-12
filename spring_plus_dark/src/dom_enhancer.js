@@ -33,6 +33,22 @@ function initBoardAnnouncementCollapse(docRef) {
         (anchor && anchor.tagName === 'A' ? anchor : nativeImg).classList.add('sp-ann-toggle-hidden');
     }
 
+    // 清理站点仅含空格的占位 li（如 <li id="tab_t2"> </li>），让 ul.gongul li:empty 干净隐藏
+    if (headerBar.tagName === 'UL' && headerBar.children) {
+        const items = headerBar.children;
+        for (let i = 0; i < items.length; i++) {
+            const li = items[i];
+            if (
+                li.tagName === 'LI' &&
+                (!li.children || li.children.length === 0) &&
+                !(li.textContent || '').trim() &&
+                !(li.classList && li.classList.contains('sp-ann-toggle-wrap'))
+            ) {
+                li.textContent = '';
+            }
+        }
+    }
+
     const existing = headerBar.querySelector('.sp-ann-toggle-btn');
     if (existing) {
         annToggleBtn = existing;
@@ -323,6 +339,32 @@ function enhanceSearchPage(rootNode) {
     }
 }
 
+function enhancePostEditorPage(rootNode) {
+    const scope = rootNode || document.body;
+    if (!scope || !scope.querySelector) return;
+    if (!scope.querySelector('#editor-main')) return;
+    const boldBtn = scope.querySelector('#editor-button #wy_bold');
+    if (boldBtn && boldBtn.parentNode && !scope.querySelector('#editor-button .sp-ed-break')) {
+        const brk = document.createElement('i');
+        brk.className = 'sp-ed-break';
+        brk.setAttribute('aria-hidden', 'true');
+        boldBtn.parentNode.insertBefore(brk, boldBtn);
+    }
+    const titleInput = scope.querySelector('input[name="atc_title"]');
+    if (!titleInput) return;
+    if (!titleInput.getAttribute('placeholder')) {
+        titleInput.setAttribute('placeholder', '请输入帖子标题...');
+    }
+    const wrap = titleInput.parentNode;
+    if (wrap && wrap.nodeType === 1 && (wrap.tagName === 'DIV' || wrap.tagName === 'SPAN')) {
+        wrap.setAttribute('data-sp-title-wrap', '1');
+        const row = wrap.parentNode;
+        if (row && row.nodeType === 1 && row.tagName === 'DIV' && row.id !== 'main' && row.id !== 'wrapA') {
+            row.setAttribute('data-sp-title-row', '1');
+        }
+    }
+}
+
 function adaptSameOriginIframes() {
     const iframes = document.querySelectorAll('iframe');
     for (let i = 0; i < iframes.length; i++) {
@@ -337,9 +379,10 @@ function adaptSameOriginIframes() {
 
 // ==================== 失效图片与破损头像优化处理 ====================
 
-const CSS_ICON_PROTECT_RE = /images\/(colorimagination|wind)\//i;
+const CSS_ICON_PROTECT_RE = /images\/(colorimagination|wind|post\/c_editor)\//i;
 const AVATAR_SRC_RE = /attachment\/upload\/|\/images\/face\//i;
 const brokenImageHandlerBound = { value: false };
+const wysiwygIframeHookBound = { value: false };
 
 function buildRetryUrl(origSrc) {
     try {
@@ -488,4 +531,12 @@ function bindBrokenImageHandler() {
             handleBrokenImage(e.target);
         }
     }, true);
+    if (!wysiwygIframeHookBound.value) {
+        wysiwygIframeHookBound.value = true;
+        document.addEventListener('click', (e) => {
+            if (e && e.target && e.target.id === 'wy_htmlmode') {
+                setTimeout(adaptSameOriginIframes, 80);
+            }
+        }, false);
+    }
 }

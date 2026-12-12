@@ -80,7 +80,9 @@ function getLayoutTypeFromUrl(urlStr) {
 }
 
 function getPagePathTypeFromUrl(urlStr) {
-    if (urlStr && /\/search\.php/i.test(urlStr)) return 'search';
+    if (!urlStr) return '';
+    if (/\/search\.php(?:[?#]|$)/i.test(urlStr)) return 'search';
+    if (/^https?:\/\/[^/]+\/(?:$|index\.php(?:[?#]|$))/i.test(urlStr) || /^\/(?:$|index\.php(?:[?#]|$))/i.test(urlStr)) return 'index';
     return '';
 }
 

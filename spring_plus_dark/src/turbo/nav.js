@@ -111,7 +111,8 @@ function syncHeadStylesheets(nextDoc, baseUrl) {
     });
 }
 
-const CORE_LIB_SCRIPT_RE = /(?:^|\/)(?:core|pw_ajax|global|jquery|bootstrap|pw_common|pw_lwd)[^/]*\.js(?:\?|$)/i;
+const CORE_LIB_SCRIPT_RE = /(?:^|\/)(?:core|pw_ajax|global|jquery|bootstrap|pw_common|upload|color_picker)[^/]*\.js(?:\?|$)/i;
+const PAGE_REPLAY_SCRIPT_RE = /(?:^|\/)(?:wind_c_editor|pw_lwd)[^/]*\.js(?:\?|$)/i;
 const externalScriptCache = new Map();
 
 function execMainWorldScript(code) {
@@ -156,6 +157,53 @@ async function fetchSameOriginScriptText(absUrl) {
         externalScriptCache.set(absUrl, text);
     }
     return text;
+}
+
+function resetPhpwindRuntimeState() {
+    execMainWorldScript(`(function(){
+        try {
+            if (window.read) {
+                if (window.read.t) { clearTimeout(window.read.t); window.read.t = 0; }
+                window.read.obj = null;
+                window.read.pid = null;
+                if (window.read.menu) {
+                    window.read.menu.innerHTML = '';
+                    window.read.menu.className = 'menu';
+                    window.read.menu.onmouseover = null;
+                    window.read.menu.onmouseout = null;
+                    window.read.menu.style.display = 'none';
+                    window.read.menu.style.visibility = 'hidden';
+                    if (document.body) {
+                        var first = document.body.firstChild || (document.body.childNodes && document.body.childNodes[0]) || null;
+                        if (first !== window.read.menu) document.body.insertBefore(window.read.menu, first);
+                    }
+                } else if (typeof window.read.init === 'function') {
+                    window.read.init();
+                }
+            }
+        } catch (_) {}
+        try {
+            if (window.ajax) {
+                if (window.ajax.t) { clearTimeout(window.ajax.t); window.ajax.t = null; }
+                if (window.ajax.time) { clearTimeout(window.ajax.time); window.ajax.time = null; }
+                window.ajax.request = null;
+                window.ajax.recall = null;
+                window.ajax.last = 0;
+            }
+        } catch (_) {}
+        try {
+            if (window.bbsNoticeO) { clearTimeout(window.bbsNoticeO); window.bbsNoticeO = 0; }
+            if (typeof window.openmenu !== 'undefined') window.openmenu = {};
+            if (window.newAtt && typeof window.newAtt.aid === 'number') window.newAtt.aid = 0;
+            if (typeof window.color_picker_div !== 'undefined') window.color_picker_div = false;
+            if (typeof window.WYSIWYD !== 'undefined') window.WYSIWYD = undefined;
+            if (typeof window.editor !== 'undefined') window.editor = undefined;
+            document.onmousemove = '';
+            document.onmouseup = '';
+            document.onclick = '';
+            document.onkeydown = null;
+        } catch (_) {}
+    })();`);
 }
 
 function installMainWorldHydrationHooks() {
@@ -233,6 +281,12 @@ function flushMainWorldHydrationHooks() {
         for (var i = 0; i < q.length; i++) {
             try { q[i].call(window); } catch (_) {}
         }
+        try {
+            if (window.read && window.read.menu && document.body) {
+                var first = document.body.firstChild || (document.body.childNodes && document.body.childNodes[0]) || null;
+                if (first !== window.read.menu) document.body.insertBefore(window.read.menu, first);
+            }
+        } catch (_) {}
     })();`);
 }
 
@@ -251,6 +305,29 @@ async function hydratePageScripts(scriptItems) {
     if (!scriptItems || !scriptItems.length) return;
     installMainWorldHydrationHooks();
 
+    // 并发预拉取 body 内同源内容脚本（及 post.php 编辑器等需按页重跑的脚本），大幅降低等待时间；执行仍严格保持原文档顺序
+    const bodyScriptPromises = new Map();
+    const inflightStaticByUrl = new Map();
+    for (let i = 0; i < scriptItems.length; i++) {
+        const item = scriptItems[i];
+        if (!item.src) continue;
+        let abs = '';
+        try { abs = new URL(item.src, currentUrl).href; } catch (_) { continue; }
+        if (!abs.startsWith(window.location.origin)) continue;
+        const mustReplay = PAGE_REPLAY_SCRIPT_RE.test(abs);
+        if (!mustReplay && (!item.inBody || CORE_LIB_SCRIPT_RE.test(abs))) continue;
+        const isStaticJs = /\.js(?:\?|$)/i.test(abs);
+        let p = isStaticJs ? inflightStaticByUrl.get(abs) : null;
+        if (!p) {
+            p = fetchSameOriginScriptText(abs).then(
+                (text) => ({ ok: true, text }),
+                () => ({ ok: false, text: '' })
+            );
+            if (isStaticJs) inflightStaticByUrl.set(abs, p);
+        }
+        bodyScriptPromises.set(i, p);
+    }
+
     try {
         for (let i = 0; i < scriptItems.length; i++) {
             const item = scriptItems[i];
@@ -259,21 +336,25 @@ async function hydratePageScripts(scriptItems) {
                 try { abs = new URL(item.src, currentUrl).href; } catch (_) { continue; }
                 if (!abs.startsWith(window.location.origin)) continue;
 
-                const isCoreLib = !item.inBody || CORE_LIB_SCRIPT_RE.test(abs);
+                const mustReplay = PAGE_REPLAY_SCRIPT_RE.test(abs);
+                const isCoreLib = !mustReplay && (!item.inBody || CORE_LIB_SCRIPT_RE.test(abs));
                 if (isCoreLib) {
                     if (loadedExternalScripts.has(abs)) continue;
                     loadedExternalScripts.add(abs);
                     await loadExternalScriptOnce(abs);
                 } else {
-                    // body 内的站点内容/缓存脚本（如表情/首页模块）：支持缓存复用并带 document.write 槽位重跑
-                    try {
-                        const text = await fetchSameOriginScriptText(abs);
-                        runInlineCodeInSlot(text, item.idx);
-                    } catch (_) {
-                        if (!loadedExternalScripts.has(abs)) {
-                            loadedExternalScripts.add(abs);
-                            await loadExternalScriptOnce(abs);
-                        }
+                    // body 内的站点内容/缓存脚本（如表情/首页模块/编辑器）：支持缓存复用并带 document.write 槽位重跑
+                    const prefetched = bodyScriptPromises.has(i)
+                        ? await bodyScriptPromises.get(i)
+                        : await fetchSameOriginScriptText(abs).then(
+                            (text) => ({ ok: true, text }),
+                            () => ({ ok: false, text: '' })
+                        );
+                    if (prefetched.ok) {
+                        runInlineCodeInSlot(prefetched.text, item.inBody ? item.idx : -1);
+                    } else if (!loadedExternalScripts.has(abs)) {
+                        loadedExternalScripts.add(abs);
+                        await loadExternalScriptOnce(abs);
                     }
                 }
             } else if (item.code) {
@@ -335,8 +416,9 @@ async function swapDocumentFromHtml(html, finalUrl, pushHistory, restoreScrollY)
     // 2. 替换 <head> 中站点专属 <style>/<link>，并立刻重编 #sp-dark-auto-css（不触碰主样式表！）
     await syncHeadStylesheets(nextDoc, finalUrl);
 
-    // 3. 在内存中预处理新 DOM（空版主列折叠 + 搜索卡/友链标记 + 内联色修复），上屏即最终态，零回流跳动！
+    // 3. 在内存中预处理新 DOM（空版主列折叠 + 搜索卡/发帖页/友链标记 + 内联色修复），上屏即最终态，零回流跳动！
     enhanceSearchPage(nextDoc.body);
+    enhancePostEditorPage(nextDoc.body);
     enhanceFriendLinks(nextDoc.body);
     const dark = isDarkEffective();
     if (dark) {
@@ -377,7 +459,8 @@ async function swapDocumentFromHtml(html, finalUrl, pushHistory, restoreScrollY)
         for (let i = 0; i < extras.length; i++) document.body.appendChild(extras[i]);
     }
 
-    // 6. 挂载折叠控件、同源 iframe 暗化并按顺序完整激活页面脚本（含 document.write 与 onload/DOMContentLoaded）
+    // 6. 重置并重挂 PHPWind 单例容器（read.menu 置顶 + ajax.request 置空），再挂载折叠控件、同源 iframe 暗化与页面脚本
+    resetPhpwindRuntimeState();
     initBoardAnnouncementCollapse(document);
     initPinnedThreadsCollapse(document);
     adaptSameOriginIframes();

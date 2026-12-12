@@ -80,7 +80,7 @@ html[data-sp-dark="1"] #fav-fid,html[data-sp-dark="1"] #shortcutforum,html[data-
 html[data-sp-dark="1"] #shortcutforum li a{color:var(--sp-link-soft)!important}
 
 /* 公告栏与面包屑 #breadcrumbs */
-html[data-sp-dark="1"] #breadcrumbs{background:var(--sp-bg-notice)!important;color:var(--sp-text-primary)!important;border:1px solid var(--sp-border)!important;border-left:3px solid var(--sp-accent)!important;border-radius:8px!important;margin:8px 0!important;padding:2px 10px!important;min-height:28px!important;line-height:26px!important}
+html[data-sp-dark="1"] #breadcrumbs{background:var(--sp-bg-notice)!important;color:var(--sp-text-primary)!important;border:1px solid var(--sp-border)!important;border-left:3px solid var(--sp-accent)!important;border-radius:8px!important;margin:8px 0!important;padding:2px 10px!important;min-height:28px!important;line-height:26px!important;box-sizing:border-box!important}
 html[data-sp-dark="1"] #breadcrumbs .crumbs-item{background:transparent!important;color:var(--sp-text-secondary)!important;padding-right:4px!important;margin-right:2px!important}
 html[data-sp-dark="1"] #breadcrumbs a.crumbs-item+.crumbs-item::before,html[data-sp-dark="1"] #breadcrumbs .crumbs-item+.crumbs-item.current::before{content:"›";color:var(--sp-text-muted);margin:0 7px 0 3px}
 html[data-sp-dark="1"] #breadcrumbs .crumbs-item strong,html[data-sp-dark="1"] #breadcrumbs .crumbs-item.current a,html[data-sp-dark="1"] #breadcrumbs a.crumbs-item:first-child{color:var(--sp-text-heading)!important}

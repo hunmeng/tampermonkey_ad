@@ -26,6 +26,8 @@ function runStaticAudit() {
     assert.ok(!codeOnly.includes('clip-path'), 'must have ZERO GPU clip-path layers');
     assert.ok(!codeOnly.includes('backdrop-filter'), 'must have ZERO backdrop-filter GPU readbacks');
     assert.ok(!codeOnly.includes(':has('), 'must have ZERO streaming :has() invalidators');
+    assert.ok(source.includes('.input:not([data-sp-title-wrap="1"])'), 'components.js .input rule must not re-border post.php title wrapper');
+    assert.ok(source.includes('input:where(:not([type="checkbox"])'), 'components.js input base rule uses :where() so :focus and title input win specificity');
     assert.ok(source.length < 220000, `built bundle should stay lean (<220KB), got ${source.length} chars`);
     console.log(`[PASS] Suite 1: Static performance & modular build audit (${(source.length / 1024).toFixed(1)} KB)`);
 }
@@ -250,10 +252,19 @@ function runPerfAndModColumnTests() {
 
     const css = doc.getElementById('sp-dark-mode-style').textContent;
     assert.ok(css.includes('pages ul li.pagesone'), 'modern pagination pagesone CSS present');
+    assert.ok(css.includes('a[href*="goto-next"]') && css.includes('a[href*="goto=next"]{margin-right:10px!important}'), 'next-topic button adds right spacing before pagination');
     assert.ok(css.includes('table[data-sp-empty-mod="1"]'), 'empty moderator collapse CSS present');
     assert.ok(css.includes('table#ajaxtable tr.tr3 a.s8'), 'thread category tag pill CSS present');
     assert.ok(css.includes('#set-side-wrap'), 'profile.php/message.php frame-0 dark CSS present');
     assert.ok(css.includes('.quote+blockquote'), 'fused .quote + .blockquote paid/quote card CSS present');
+    assert.ok(css.includes('ul.gongul li a.lin') && css.includes('width:auto!important') && css.includes('white-space:nowrap!important') && css.includes('border:0!important;border-radius:0!important'), 'announcement a.lin prevents narrow vertical wrapping and strips legacy tab border');
+    assert.ok(css.includes('#cate_info .fl+div br{display:none!important}'), 'friend links banner hides flex-breaking <br>');
+    assert.ok(css.includes('#cate_info .fl img') && css.includes('mix-blend-mode:lighten!important;border:0!important'), 'friend links banner moves border outside invert filter');
+    assert.ok(css.includes('#showface') && css.includes('#ajax_guide') && css.includes('.menu .face div.lian'), 'dark popup CSS for smilie [更多] & history menus present');
+    assert.ok(css.includes('html[data-sp-dark="1"][data-sp-path="index"] #main>.bdbA~.t tr.tr3>td.tal.y-style.e{height:126px!important;vertical-align:top!important;box-sizing:border-box!important}'), 'index 4-column dynamic widget reserves default dark height to prevent layout shift');
+    assert.ok(css.includes('form[data-sp-search-form="1"]>div[style*="text-align"]{display:flex!important') && css.includes('gap:14px!important') && !css.includes('width:148px!important;min-width:128px!important;text-align:right!important'), 'search.php uses symmetric 2-column left-aligned layout & spaced submit/reset buttons');
+    assert.ok(css.includes('#editor-button :is(#wy_bold,') && css.includes('c_editor/resize_0.gif') && css.includes('textarea#textarea.textareaie6'), 'post.php editor toolbar dark icon inversion & resize SVG rules present');
+    assert.ok(css.includes('#editor-content{position:static!important;display:flex!important;flex-wrap:wrap!important') && css.includes('#editor-tab{position:static!important') && css.includes('[data-sp-title-wrap="1"]') && css.includes('transform:scale(1.32)!important') && css.includes('box-sizing:content-box!important') && css.includes('i.sp-ed-break{flex-basis:100%!important'), 'post.php fixes tab/tool overlap, strips title double-box, and scales/re-layouts toolbar icons without clipping');
 
     console.log(`[PASS] Suite 2: 3,000+ node benchmark (${elapsed.toFixed(2)}ms) & empty mod column collapse`);
 }
@@ -428,6 +439,8 @@ function runCollapsePersistenceTests() {
         const gonggao = new MockElement('div', { className: 'gonggao' });
         const gongul = new MockElement('ul', { className: 'gongul' });
         gongul.appendChild(new MockElement('li', { id: 'tab_t1', className: 'active', textContent: '版块公告' }));
+        const tabT2 = new MockElement('li', { id: 'tab_t2', className: 'normal', textContent: ' ' });
+        gongul.appendChild(tabT2);
         const nativeA = new MockElement('a', { className: 'closeicon fr' });
         nativeA.appendChild(new MockElement('img', { id: 'img_thread', attrs: { src: 'images/colorImagination/index/cate_fold.gif' } }));
         gongul.appendChild(nativeA);
@@ -496,7 +509,7 @@ function runCollapsePersistenceTests() {
             doc, menus, startAnn, startPin,
             annBtn: doc.querySelector('.sp-ann-toggle-btn'),
             pinRow: doc.querySelector('tr.sp-pin-toggle-row'),
-            cateThread, nativeA, pin1, pin3, normalSep, norm1, norm2
+            cateThread, nativeA, tabT2, pin1, pin3, normalSep, norm1, norm2
         };
     }
 
@@ -505,6 +518,7 @@ function runCollapsePersistenceTests() {
     assert.strictEqual(v1.startPin, '0');
     assert.strictEqual(v1.annBtn.textContent, '收起公告 ▲');
     assert.ok(v1.nativeA.classList.contains('sp-ann-toggle-hidden'));
+    assert.strictEqual(v1.tabT2.textContent, '', 'whitespace-only placeholder li#tab_t2 cleared for :empty hiding');
     assert.strictEqual(v1.pinRow.querySelector('.sp-pin-bar-badge').textContent, '共 3 条');
     assert.strictEqual(v1.norm1.getAttribute('data-sp-pinned'), null);
 
@@ -698,8 +712,12 @@ function runStylesheetCompilerTests() {
     assert.ok(autoCss.includes('html[data-sp-dark="1"] :where(.u-line)'), 'bare body stripped from selector list');
     assert.ok(!autoCss.includes('.u-dark-ok'), 'already dark rule untouched');
 
-    assert.strictEqual(runOn('https://www.spring-plus.net/index.php').html.getAttribute('data-sp-page'), 'fluid');
+    const indexRes = runOn('https://www.spring-plus.net/index.php');
+    assert.strictEqual(indexRes.html.getAttribute('data-sp-page'), 'fluid');
+    assert.strictEqual(indexRes.html.getAttribute('data-sp-path'), 'index', 'index.php sets data-sp-path="index"');
+    assert.strictEqual(runOn('https://www.spring-plus.net/').html.getAttribute('data-sp-path'), 'index', 'root / sets data-sp-path="index"');
     assert.strictEqual(runOn('https://www.south-plus.net/thread.php?fid-9.html').html.getAttribute('data-sp-page'), 'fluid');
+    assert.strictEqual(runOn('https://www.south-plus.net/thread.php?fid-9.html').html.getAttribute('data-sp-path'), null, 'thread.php does not set index/search data-sp-path');
     assert.strictEqual(runOn('https://www.south-plus.net/u.php').html.getAttribute('data-sp-page'), 'fixed');
     const searchRes = runOn('https://www.spring-plus.net/search.php');
     assert.strictEqual(searchRes.html.getAttribute('data-sp-path'), 'search', 'search.php sets data-sp-path="search"');
@@ -744,7 +762,12 @@ async function runTurboNavigationTests() {
                 remove: (c) => { this.className = this.className.split(/\s+/).filter((x) => x && x !== c).join(' '); }
             };
         }
-        get isConnected() { return true; }
+        get isConnected() {
+            let cur = this;
+            while (cur) { if (cur === htmlEl) return true; cur = cur.parentNode; }
+            return false;
+        }
+        get firstChild() { return this.childNodes.length ? this.childNodes[0] : null; }
         get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
         get textContent() { return this._text || this.childNodes.map((c) => c.textContent).join(''); }
         set textContent(v) { this._text = String(v); }
@@ -815,6 +838,9 @@ async function runTurboNavigationTests() {
             const parts = sel.split(',').map((s) => s.trim());
             for (const p of parts) {
                 if (p === 'span[data-sp-script-slot]') { if (this.tagName === 'SPAN' && this.hasAttribute('data-sp-script-slot')) return true; continue; }
+                if (p === 'input[name="atc_title"]') { if (this.tagName === 'INPUT' && this.getAttribute('name') === 'atc_title') return true; continue; }
+                if (p === '#editor-button #wy_bold') { if (this.id === 'wy_bold' && this.closest('#editor-button')) return true; continue; }
+                if (p === '#editor-button .sp-ed-break') { if (this.classList.contains('sp-ed-break') && this.closest('#editor-button')) return true; continue; }
                 const slotMatch = p.match(/^span\[data-sp-script-slot="(\d+)"\]$/);
                 if (slotMatch) { if (this.tagName === 'SPAN' && this.getAttribute('data-sp-script-slot') === slotMatch[1]) return true; continue; }
                 if (p === 'a[href]') { if (this.tagName === 'A' && this.hasAttribute('href')) return true; continue; }
@@ -867,7 +893,9 @@ async function runTurboNavigationTests() {
 
     const linkFid9 = new MockEl('a', { attrs: { href: 'thread.php?fid-9.html' }, textContent: '茶馆' });
     const linkU = new MockEl('a', { attrs: { href: 'u.php' }, textContent: '个人中心' });
-    const linkPost = new MockEl('a', { attrs: { href: 'post.php?fid-9.html' }, textContent: '发新帖' });
+    const linkPost = new MockEl('a', { attrs: { href: 'post.php?fid-9.html' }, textContent: '新帖' });
+    const linkPoll = new MockEl('a', { attrs: { href: 'post.php?fid-9-special-1.html' }, textContent: '投票' });
+    const linkPostSubmit = new MockEl('a', { attrs: { href: 'post.php?step=2&fid=9' }, textContent: '发帖提交' });
     const linkQuit = new MockEl('a', { attrs: { href: 'login.php?action-quit.html' }, textContent: '退出' });
     const linkBlank = new MockEl('a', { attrs: { href: 'thread.php?fid-8.html', target: '_blank' }, textContent: '新标签' });
     const linkOnclick = new MockEl('a', { attrs: { href: 'index.php', onclick: 'wa2()' }, textContent: 'JS链接' });
@@ -884,7 +912,7 @@ async function runTurboNavigationTests() {
     const linkUFavorDel = new MockEl('a', { attrs: { href: 'u.php?action-favor-job-del.html' }, textContent: '删除收藏' });
     const linkProfile = new MockEl('a', { attrs: { href: 'profile.php' }, textContent: '设置' });
     [
-        linkFid9, linkU, linkPost, linkQuit, linkBlank, linkOnclick, linkExt,
+        linkFid9, linkU, linkPost, linkPoll, linkPostSubmit, linkQuit, linkBlank, linkOnclick, linkExt,
         linkJobDownload, linkJobFavor, linkHackApply, linkPrevTopic, linkNextTopic,
         linkTasks, linkUReply, linkUReply2, linkUFavor, linkUFavorDel, linkProfile
     ].forEach((a) => bodyEl.appendChild(a));
@@ -898,9 +926,31 @@ async function runTurboNavigationTests() {
             const isSearchResults = htmlStr.includes('SEARCH_RESULTS_RPG');
             const isUnlocked = htmlStr.includes('UNLOCKED_LINK_2535702');
             const isDupErr = htmlStr.includes('DUP_BUY_ERR');
+            const isPostEditor = htmlStr.includes('POST_EDITOR_MARKER');
             const h = new MockEl('head');
             const b = new MockEl('body');
-            if (isU) {
+            if (isPostEditor) {
+                h.appendChild(new MockEl('script', { attrs: { src: 'js/wind_c_editor.js' } }));
+                const wrap = new MockEl('div', { id: 'wrapA' });
+                const main = new MockEl('div', { id: 'main', textContent: 'POST_EDITOR_CONTENT' });
+                const titleRow = new MockEl('div', { className: 'title-row' });
+                const titleBox = new MockEl('div', { className: 'fl input f_one' });
+                const titleInput = new MockEl('input', { attrs: { name: 'atc_title' } });
+                titleBox.appendChild(titleInput);
+                titleRow.appendChild(titleBox);
+                main.appendChild(titleRow);
+                const editorMainEl = new MockEl('div', { id: 'editor-main' });
+                const editorBtnEl = new MockEl('div', { id: 'editor-button' });
+                const btnSpan = new MockEl('span', { className: 'editor-button' });
+                btnSpan.appendChild(new MockEl('span', { id: 'wy_sell', textContent: '出售' }));
+                btnSpan.appendChild(new MockEl('span', { id: 'wy_bold', textContent: '粗体' }));
+                editorBtnEl.appendChild(btnSpan);
+                editorMainEl.appendChild(editorBtnEl);
+                main.appendChild(editorMainEl);
+                main.appendChild(new MockEl('script', { textContent: 'window.editor = new window.WYSIWYD("textmode");' }));
+                wrap.appendChild(main);
+                b.appendChild(wrap);
+            } else if (isU) {
                 h.appendChild(new MockEl('style', { textContent: '.u-panel{background:#fff}' }));
                 const wrap = new MockEl('div', { id: 'wrapA' });
                 wrap.appendChild(new MockEl('div', { id: 'main', textContent: 'U_MAIN_CONTENT' }));
@@ -940,7 +990,7 @@ async function runTurboNavigationTests() {
                 b.appendChild(wrap);
             }
             return {
-                title: isU ? '用户中心 - 南+' : (isProfile ? '设置中心 - 南+' : (isSearchResults ? '搜索结果: RPG - 南+' : (isUnlocked ? '已解锁帖子 - 南+' : (isDupErr ? '您已经购买此帖 - 南+' : '茶馆 - 南+')))),
+                title: isPostEditor ? '发表新帖 - 南+' : (isU ? '用户中心 - 南+' : (isProfile ? '设置中心 - 南+' : (isSearchResults ? '搜索结果: RPG - 南+' : (isUnlocked ? '已解锁帖子 - 南+' : (isDupErr ? '您已经购买此帖 - 南+' : '茶馆 - 南+'))))),
                 head: h,
                 body: b,
                 createElement: (t) => new MockEl(t),
@@ -1000,6 +1050,10 @@ async function runTurboNavigationTests() {
         if (urlStr.includes('search.php') && opts && opts.method === 'POST') {
             respUrl = 'https://www.spring-plus.net/search.php?step=2&sid=99';
             bodyText = '<html><head></head><body><div id="wrapA"><div id="main">SEARCH_RESULTS_RPG</div></div></body></html>';
+        } else if (urlStr.includes('wind_c_editor.js')) {
+            bodyText = 'window.WYSIWYD = function(m){ this._editMode = m; };';
+        } else if (urlStr.includes('post.php')) {
+            bodyText = '<html><head></head><body>POST_EDITOR_MARKER</body></html>';
         } else if (urlStr.includes('index_widget.js')) {
             bodyText = 'document.write("<div class=\\"w-item\\">WIDGET_LOADED</div>");';
         } else if (urlStr.includes('u.php')) {
@@ -1035,13 +1089,23 @@ async function runTurboNavigationTests() {
         GM_registerMenuCommand: () => 1, GM_unregisterMenuCommand: () => {}
     };
 
+    // Simulate PHPWind global singletons created on initial load by /js/global.js & /js/pw_ajax.js
+    const pwReadMenu = new MockEl('div', { className: 'menu' });
+    pwReadMenu.innerHTML = '<div id="buttons">stale</div><div id="showface">stale</div>';
+    pwReadMenu.style.display = '';
+    bodyEl.insertBefore(pwReadMenu, bodyEl.firstChild);
+    win.read = { menu: pwReadMenu, obj: linkFid9, pid: 'old_menu', t: 0 };
+    win.ajax = { request: { iframe: new MockEl('iframe', { id: 'ajaxiframe' }) }, recall: () => {}, last: Date.now(), t: null, time: null };
+    win.openmenu = { td_old: 'menu_old' };
+    doc.onkeydown = () => {};
+
     vm.createContext(sandbox);
     vm.runInContext(source, sandbox, { filename: builtScriptPath });
     doc.readyState = 'interactive';
     (docListeners.DOMContentLoaded || []).forEach((fn) => fn());
 
     // A. Safety exclusions
-    for (const badLink of [linkPost, linkQuit, linkBlank, linkOnclick, linkExt, linkJobDownload, linkJobFavor, linkHackApply, linkUFavorDel]) {
+    for (const badLink of [linkPostSubmit, linkQuit, linkBlank, linkOnclick, linkExt, linkJobDownload, linkJobFavor, linkHackApply, linkUFavorDel]) {
         let prevented = false;
         (docListeners.click || []).forEach((fn) => fn({ target: badLink, button: 0, defaultPrevented: false, preventDefault() { prevented = true; } }));
         assert.strictEqual(prevented, false, `Excluded link ${badLink.getAttribute('href')} must NOT be intercepted`);
@@ -1068,6 +1132,15 @@ async function runTurboNavigationTests() {
     assert.ok(hydratedWidget && hydratedWidget.textContent.includes('WIDGET_LOADED'), 'body external cache script rendered via document.write into #index_widget slot!');
     assert.strictEqual(sandbox.window.__spLoadFired, true, 'newly registered window.onload callback fired after Turbo hydration!');
     assert.strictEqual(bodyEl.querySelectorAll('span[data-sp-script-slot]').length, 0, 'all temporary script slot spans cleaned up');
+    // PHPWind global singletons MUST be re-attached & reset so 帖子浏览记录/版块浏览记录 (sendmsg) & [更多] (showDefault) stay working!
+    assert.strictEqual(bodyEl.firstChild, pwReadMenu, 'read.menu re-attached as document.body.firstChild (preceding #menu_face!)');
+    assert.strictEqual(pwReadMenu.isConnected, true, 'read.menu is connected in DOM after Turbo swap');
+    assert.strictEqual(pwReadMenu.innerHTML, '', 'stale read.menu innerHTML cleared so post.js IsElement(buttons) stays accurate');
+    assert.strictEqual(pwReadMenu.style.display, 'none', 'read.menu hidden after Turbo swap');
+    assert.strictEqual(win.read.obj, null, 'read.obj reset');
+    assert.strictEqual(win.ajax.request, null, 'ajax.request reset to null so AjaxObj recreates connected #ajaxiframe');
+    assert.strictEqual(win.ajax.last, 0, 'ajax.last reset so immediate post-Turbo click is not throttled');
+    assert.strictEqual(doc.onkeydown, null, 'stale document.onkeydown cleared across Turbo pages');
 
     // D. Hover prefetch -> instant cache hit
     (docListeners.pointerenter || []).forEach((fn) => fn({ target: linkU }));
@@ -1181,6 +1254,69 @@ async function runTurboNavigationTests() {
     let postSubmitPrevented = false;
     (docListeners.submit || []).forEach((fn) => fn({ target: postForm, defaultPrevented: false, preventDefault() { postSubmitPrevented = true; } }));
     assert.strictEqual(postSubmitPrevented, false, 'post.php reply/new-topic form MUST NOT be intercepted');
+
+    // P. Navigate back to index.php and verify 4-column dynamic summary widget link (target="_blank" + //spring-plus.net apex host on www.spring-plus.net) uses zero-flash Turbo!
+    const linkHome = new MockEl('a', { attrs: { href: 'index.php' }, textContent: '首页' });
+    bodyEl.appendChild(linkHome);
+    (docListeners.click || []).forEach((fn) => fn({ target: linkHome, button: 0, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(htmlEl.getAttribute('data-sp-path'), 'index', 'returning to index.php sets data-sp-path="index"');
+    const summaryCard2 = new MockEl('div', { className: 't' });
+    const summaryTd2 = new MockEl('td', { className: 'tal y-style e' });
+    const linkIndexSummary2 = new MockEl('a', { attrs: { href: '//spring-plus.net/read.php?tid=3029716', target: '_blank' }, textContent: '最新讨论帖' });
+    summaryTd2.appendChild(linkIndexSummary2);
+    summaryCard2.appendChild(summaryTd2);
+    doc.getElementById('main').appendChild(summaryCard2);
+    let summaryPrevented = false;
+    (docListeners.click || []).forEach((fn) => fn({ target: linkIndexSummary2, button: 0, defaultPrevented: false, preventDefault() { summaryPrevented = true; } }));
+    assert.strictEqual(summaryPrevented, true, 'index 4-column summary widget target="_blank" read.php link MUST use zero-flash Turbo!');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(locObj.href, 'https://www.spring-plus.net/read.php?tid=3029716', 'protocol-relative apex host normalized to current www host cleanly');
+
+    // Q. post.php (新帖 / 投票) opens via zero-flash Turbo, hydrates wind_c_editor.js, resets WYSIWYD when leaving to read.php, and replays from cache on revisit!
+    win.newAtt = { aid: 3 };
+    win.color_picker_div = new MockEl('div');
+    let postNavPrevented = false;
+    (docListeners.click || []).forEach((fn) => fn({ target: linkPost, button: 0, defaultPrevented: false, preventDefault() { postNavPrevented = true; } }));
+    assert.strictEqual(postNavPrevented, true, 'post.php?fid-9.html (新帖) MUST use zero-flash Turbo');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(doc.title, '发表新帖 - 南+');
+    assert.strictEqual(typeof win.WYSIWYD, 'function', 'wind_c_editor.js defined WYSIWYD on post.php');
+    assert.strictEqual(win.editor && win.editor._editMode, 'textmode', 'post.php initialized window.editor');
+    assert.strictEqual(win.newAtt.aid, 0, 'newAtt.aid reset to 0 on Turbo swap');
+    assert.strictEqual(win.color_picker_div, false, 'color_picker_div reset to false on Turbo swap');
+    const titleWrapEl = doc.querySelector('.input');
+    assert.strictEqual(titleWrapEl && titleWrapEl.getAttribute('data-sp-title-wrap'), '1', 'post.php sibling title wrapper marked to strip 540px double box');
+    assert.strictEqual(titleWrapEl && titleWrapEl.parentNode.getAttribute('data-sp-title-row'), '1', 'post.php title row height unblocked');
+    const edBreakEl = doc.querySelector('#editor-button .sp-ed-break');
+    assert.ok(edBreakEl, 'post.php toolbar inserts .sp-ed-break before #wy_bold for clean 2-row grouping');
+    assert.strictEqual(edBreakEl.parentNode.childNodes[edBreakEl.parentNode.childNodes.indexOf(edBreakEl) + 1].id, 'wy_bold', '.sp-ed-break sits directly before #wy_bold');
+
+    // Leave post.php -> read.php: WYSIWYD & editor MUST be cleared so read.php quick-reply post.js uses plain textarea!
+    (docListeners.click || []).forEach((fn) => fn({ target: linkRead, button: 0, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(win.WYSIWYD, undefined, 'WYSIWYD cleared after leaving post.php to read.php');
+    assert.strictEqual(win.editor, undefined, 'editor cleared after leaving post.php to read.php');
+
+    // Revisit post.php?fid-9-special-1.html (投票): replays wind_c_editor.js from externalScriptCache (0 extra JS fetches)!
+    const fetchesBeforePoll = fetchLog.length;
+    let pollNavPrevented = false;
+    (docListeners.click || []).forEach((fn) => fn({ target: linkPoll, button: 0, defaultPrevented: false, preventDefault() { pollNavPrevented = true; } }));
+    assert.strictEqual(pollNavPrevented, true, 'post.php?fid-9-special-1.html (投票) MUST use zero-flash Turbo');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(typeof win.WYSIWYD, 'function', 'wind_c_editor.js replayed cleanly on 2nd post.php visit (投票)');
+    assert.strictEqual(fetchLog.length, fetchesBeforePoll + 1, 'wind_c_editor.js served from cache (only 1 HTML fetch for poll page)');
+
+    // R. Same-site apex/www/http mismatch & post.php #editor-main hint link (e.g. 求物/询问区 点击进入) uses zero-flash Turbo!
+    const editorMain = new MockEl('div', { id: 'editor-main' });
+    const linkBoardHint = new MockEl('a', { attrs: { href: 'http://spring-plus.net/thread.php?fid-48.html.html.html', target: '_blank' }, textContent: '求物/询问区 (点击进入)' });
+    editorMain.appendChild(linkBoardHint);
+    bodyEl.appendChild(editorMain);
+    let hintPrevented = false;
+    (docListeners.click || []).forEach((fn) => fn({ target: linkBoardHint, button: 0, defaultPrevented: false, preventDefault() { hintPrevented = true; } }));
+    assert.strictEqual(hintPrevented, true, 'post.php #editor-main hint link with apex/http + target="_blank" MUST use zero-flash Turbo');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(locObj.href, 'https://www.spring-plus.net/thread.php?fid-48.html.html.html', 'http + apex host normalized to current https www host cleanly');
 
     console.log('[PASS] Suite 5: Turbo nav, search.php POST submit, document.write slots, body JS replay, onload flush, prefetch, prev/next, buytopic & profile.php');
 }

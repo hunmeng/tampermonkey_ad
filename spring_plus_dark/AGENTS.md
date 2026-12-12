@@ -52,7 +52,7 @@
    - **关键坑**：`profile.php`（设置）与 `message.php`（短消息）将 `#set-wrap` 的 1.4KB 白底样式写在 `<body>` 内而非 `<head>` 中。Turbo 切页时 `syncHeadStylesheets()` 必须收集 `nextDoc.querySelectorAll('style')`（含 `<body>` 内部），在替换 `<body>` **之前**提升至 `<head>` 并重编 `#sp-dark-auto-css`，同时从 `nextDoc.body` 移除重复 `<style>`。
 2. **宽屏与固定分栏页区分（`data-sp-page`）**：
    - `u.php`、`profile.php`、`message.php`、`login.php`、`register.php` 采用 920px 固定浮动分栏（如 `u.php` 为 `200px + 720px = 920px`），**必须保持 `data-sp-page="fixed"`**，否则右栏会掉行或撕裂。
-   - `index.php`、`thread.php`、`read.php`、`search.php` 为 `data-sp-page="fluid"`；其中 `search.php` 额外加 `data-sp-path="search"`，将表单卡片（`data-sp-search-card="1"`）居中限制在 `920px`，结果表格保持宽屏。
+   - `index.php`、`thread.php`、`read.php`、`search.php` 为 `data-sp-page="fluid"`；其中 `search.php` 额外加 `data-sp-path="search"`（表单卡片居中限制在 `920px`），`/` 与 `index.php` 额外加 `data-sp-path="index"`（用于首帧为 `#main > .bdbA ~ .t tr.tr3 > td.tal.y-style.e` 四栏动态模块预留默认高度 `126px` 暗色 / `86px` 浅色，防止异步写入撑开下方版块列表抖动）。
 3. **顶栏 `#mainNav` 隐藏项保护**：
    - 站点 `style[1]` 用 `#guide > #h_push, #guide > #h_hack { display: none; }` 隐藏了废旧菜单项。**绝不要对 `.guide li` 设置 `display: ... !important`**（否则会把隐藏菜单复活）。
    - `社区论坛任务` 实际链接为 `plugin.php?H_name-tasks.html`；`屏蔽配置`（`#peacemakerconfig`）被内联设了 `width:70px`，必须用 `width: auto !important; white-space: nowrap !important` 防折行。
@@ -67,6 +67,10 @@
    - `read.php` 上下主题走 `job.php?action-previous-...-goto-previous|next.html`，服务端可能返回 HTTP 302 或 `<meta http-equiv="refresh" content="0;url=...">`，需在 `fetchPageHtml()` 内自动链式跟随（上限 2 跳）并更新地址栏为最终 `read.php?tid=...`。
    - `read.php` 购买按钮为 `<input type="button" class="btn btn-danger" onclick="location.href='job.php?action=buytopic&...'">`（无外层 `<form>`），购买成功后 `job.php` 返回极简白底 `提示信息` 页（无 `#wrapA`/`#main`），由捕获阶段拦截转 `turboBuyTopic()` 后台完成购买并原地保留 `scrollY` 刷新解锁。
    - `read.php` 快速回复表情框 `#smiliebox` / `#menu_show` 与首页动态模块依赖原位 `document.write(...)`、`<body>` 同源脚本或 `window.onload`/`DOMContentLoaded`。主世界脚本激活钩子（`__spWriteBegin`/`__spWriteEnd`/`__spReadyQ`）必须注入到页面主世界 `<script>` 执行，不能仅修改 Tampermonkey 沙箱 `window` Proxy。
+   - **PHPWind 全局单例容器重挂（`read.menu` & `ajax.request`）**：`/js/global.js` 创建的 `window.read = new PwMenu()`（`<div class="menu">`）与 `/js/pw_ajax.js` 懒创建的 `window.ajax.request`（`<iframe id="ajaxiframe" name="ajaxiframe">`）均只挂载在初始 `document.body` 上；Turbo `replaceChildren` 后它们会脱离 DOM，导致「帖子浏览记录 / 版块浏览记录」（`sendmsg`）与快速回复表情「`[更多]`」（`showDefault`）点击全部失效。`resetPhpwindRuntimeState()` 必须在每次替换 `<body>` 后将 `read.menu` 清空隐藏并**插回 `document.body.firstChild`**（顺序不可改为末尾追加，否则 `post.js` `showFace` 调用 `getObj('showface')` 会命中隐藏的 `#menu_face` 而非可见弹窗！），同时将 `ajax.request = null`、`ajax.last = 0` 以重建隐藏 `ajaxiframe`。
+   - **`.gonggao` 公告栏与 `#cate_info` 友链 banner**：`ul.gongul li a.lin` 在原站样式中有窄固定宽度，必须强制 `width:auto!important; white-space:nowrap!important; flex-shrink:0!important` 防止收起时“版块公告 / 已收起”竖排挤成一列；`#cate_info` 的 South+ banner 不可将 `border` 与 `filter: invert(...)` 同设在 `<img>` 上（否则深色边框会被反色成白边），且必须隐藏 `.fl+div br` 以免 flex 列布局撑开空行。
+   - **首页四栏动态模块防抖与零白闪跳转**：`index.php` 顶部 `#main > .bdbA ~ .t` 内四栏链接均带 `target="_blank"` 且使用协议相对无 `www` 域名（如 `//spring-plus.net/read.php?tid=...`）。`getAnchorTurboUrl()` 仅对首页该模块内的 `target="_blank"` 站内链接放行 Turbo 接管，并自动对齐同主域 `www.` 前缀以消除点击新开白屏闪烁（Ctrl/中键仍原生开新标签）；`hydratePageScripts()` 同时并发预拉取 `<body>` 内容脚本并按原序执行。
+   - `post.php` GET 发帖/投票/回复/引用/编辑页（排除 `step=2` 与 `action=del`）已纳入 Turbo 零白闪跳转，提交表单 `<form action="post.php" method="post">` 仍严格原生放行；切页时 `resetPhpwindRuntimeState()` 会清理 `WYSIWYD`/`editor` 并重置 `newAtt.aid = 0` / `color_picker_div = false`，同时 `PAGE_REPLAY_SCRIPT_RE` 确保 `wind_c_editor.js` 在每次进入 `post.php` 时从缓存重跑、离开到 `read.php` 时不污染快速发帖。
    - `search.php` 搜索表单在 `submit` 阶段由 `turboSubmitSearchForm()` 接管（支持 `GET`/`POST`）；其他表单（`post.php`、`login.php` 等）一律原生放行并清空预加载缓存。
 7. **折叠状态与自动收起优先级**：
    - `collapseStore` 中未手动操作过的版块字段必须保持 `undefined`（不要初始化为 `false`），这样 `getBoardCollapseState()` 才能正确回退到 `config.autoCollapseAnn` / `config.autoCollapsePin`。

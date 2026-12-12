@@ -14,6 +14,7 @@ function onReady() {
     initBoardAnnouncementCollapse(document);
     initPinnedThreadsCollapse(document);
     enhanceSearchPage(document.body);
+    enhancePostEditorPage(document.body);
     enhanceFriendLinks(document.body);
     if (isDarkEffective()) {
         optimizeModeratorColumns(true, document.body);

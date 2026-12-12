@@ -37,7 +37,9 @@ const ICON_SVGS = {
     btn_post: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="76" height="28" viewBox="0 0 76 28"><rect x="0.75" y="0.75" width="74.5" height="26.5" rx="6" fill="#2459c9" stroke="#356ad8" stroke-width="1"/><path d="M16 14h8M20 10v8" stroke="#e2e8f4" stroke-width="1.8" stroke-linecap="round"/><text x="47" y="18" text-anchor="middle" font-family="-apple-system,PingFang SC,Microsoft YaHei,sans-serif" font-size="12" font-weight="600" fill="#e2e8f4">发新帖</text></svg>'),
     btn_reply: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="68" height="28" viewBox="0 0 68 28"><rect x="0.75" y="0.75" width="66.5" height="26.5" rx="6" fill="#1e293b" stroke="#356ad8" stroke-width="1"/><path d="M17 11.5L13 15l4 3.5M13.5 15h6.5a3 3 0 0 1 3 3v1" fill="none" stroke="#8fbcf5" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><text x="44" y="18" text-anchor="middle" font-family="-apple-system,PingFang SC,Microsoft YaHei,sans-serif" font-size="12" font-weight="600" fill="#cfd8e6">回复</text></svg>'),
     avatar_fallback: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120"><rect width="120" height="120" rx="10" fill="#181f2c"/><circle cx="60" cy="46" r="20" fill="#2c374b"/><path d="M26 102c4-21 18-32 34-32s30 11 34 32" fill="#2c374b"/></svg>'),
-    img_broken: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="#8c97ac" stroke-width="1.3"/><circle cx="5.5" cy="6" r="1.1" fill="#8c97ac"/><path d="M2.5 11.5l3-3.2 2 2 2.2-2.4 3.8 3.6" fill="none" stroke="#8c97ac" stroke-width="1.2" stroke-linejoin="round"/><line x1="2.2" y1="13.5" x2="13.8" y2="2.5" stroke="#ff7b72" stroke-width="1.3" stroke-linecap="round"/></svg>')
+    img_broken: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="#8c97ac" stroke-width="1.3"/><circle cx="5.5" cy="6" r="1.1" fill="#8c97ac"/><path d="M2.5 11.5l3-3.2 2 2 2.2-2.4 3.8 3.6" fill="none" stroke="#8c97ac" stroke-width="1.2" stroke-linejoin="round"/><line x1="2.2" y1="13.5" x2="13.8" y2="2.5" stroke="#ff7b72" stroke-width="1.3" stroke-linecap="round"/></svg>'),
+    resize_up: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14"><path d="M3.5 9L7 5.5L10.5 9" fill="none" stroke="#b6c0cf" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><line x1="4" y1="3.5" x2="10" y2="3.5" stroke="#838fa3" stroke-width="1.3" stroke-linecap="round"/></svg>'),
+    resize_down: svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14"><path d="M3.5 5L7 8.5L10.5 5" fill="none" stroke="#b6c0cf" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><line x1="4" y1="10.5" x2="10" y2="10.5" stroke="#838fa3" stroke-width="1.3" stroke-linecap="round"/></svg>')
 };
 
 function buildCssIconRules() {
@@ -77,6 +79,8 @@ function buildCssIconRules() {
         r('img[src$="/file/new.gif"]', 'badge_new', 26, 13),
         r('img[src$="/file/multipage.gif"]', 'multipage', 14, 14),
         r('img[src$="colorImagination/post.png"],img[id^="td_post"]', 'btn_post', 76, 28),
-        r('img[src$="colorImagination/reply.png"]', 'btn_reply', 68, 28)
+        r('img[src$="colorImagination/reply.png"]', 'btn_reply', 68, 28),
+        r('img[src$="c_editor/resize_0.gif"]', 'resize_up', 14, 14),
+        r('img[src$="c_editor/resize_1.gif"]', 'resize_down', 14, 14)
     ].join('\n');
 }

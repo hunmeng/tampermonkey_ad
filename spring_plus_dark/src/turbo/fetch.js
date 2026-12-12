@@ -1,4 +1,4 @@
-const TURBO_ALLOWED_RE = /^\/($|(index|thread|read|u|notice|search|profile|message|plugin|hack|faq|sort|cate|member)\.php)/i;
+const TURBO_ALLOWED_RE = /^\/($|(index|thread|read|post|u|notice|search|profile|message|plugin|hack|faq|sort|cate|member)\.php)/i;
 const TURBO_JOB_ALLOWED_RE = /(action[-=](previous|tofloor|topost)|goto[-=](previous|next|lastpost))/i;
 const TURBO_GLOBAL_BLOCKED_RE = /((action|actions|job|do|step)[-=](quit|logout|login|sign|clear|del|delete|erase|delfriend|addfriend)|\/simple\/|download\.php|attachment\/|rss\.php)/i;
 const TURBO_PLUGIN_BLOCKED_RE = /((action|actions|job|do|step)[-=](apply|gain|get|buy|pay|sell|post|reply|job))/i;
@@ -21,18 +21,68 @@ function isTurboEligibleUrl(urlObj) {
     if (/^\/(plugin|hack)\.php$/i.test(urlObj.pathname) && TURBO_PLUGIN_BLOCKED_RE.test(urlObj.search)) {
         return false;
     }
+    if (/^\/post\.php$/i.test(urlObj.pathname) && /step[-=]2/i.test(urlObj.search)) {
+        return false;
+    }
     return TURBO_ALLOWED_RE.test(urlObj.pathname);
+}
+
+function isIndexSummaryWidgetAnchor(anchor) {
+    if (pagePathType !== 'index' || !anchor || !anchor.closest) return false;
+    const cell = anchor.closest('td');
+    if (
+        !cell ||
+        !cell.classList ||
+        !cell.classList.contains('tal') ||
+        !cell.classList.contains('y-style') ||
+        !cell.classList.contains('e')
+    ) {
+        return false;
+    }
+    const card = cell.closest('.t');
+    return Boolean(card && card.parentNode && card.parentNode.id === 'main');
+}
+
+function isTurboBlankAllowedAnchor(anchor) {
+    if (!anchor || !anchor.closest) return false;
+    if (isIndexSummaryWidgetAnchor(anchor)) return true;
+    return Boolean(anchor.closest('#editor-main') || (/^\/post\.php$/i.test(window.location.pathname) && anchor.closest('form')));
+}
+
+function normalizeSameSiteHost(urlObj) {
+    if (!urlObj) return urlObj;
+    try {
+        const cur = new URL(window.location.href);
+        if (urlObj.origin === cur.origin) return urlObj;
+        const curHost = cur.hostname.toLowerCase();
+        const targetHost = urlObj.hostname.toLowerCase();
+        const protoCompatible =
+            urlObj.protocol === cur.protocol ||
+            (cur.protocol === 'https:' && urlObj.protocol === 'http:');
+        if (
+            curHost &&
+            targetHost &&
+            protoCompatible &&
+            targetHost.replace(/^www\./, '') === curHost.replace(/^www\./, '')
+        ) {
+            urlObj.protocol = cur.protocol;
+            urlObj.hostname = curHost;
+        }
+    } catch (_) { /* ignore */ }
+    return urlObj;
 }
 
 function getAnchorTurboUrl(anchor) {
     if (!anchor || anchor.tagName !== 'A') return null;
     if (anchor.hasAttribute('download') || anchor.getAttribute('onclick')) return null;
+    const allowBlank = isTurboBlankAllowedAnchor(anchor);
     const target = (anchor.getAttribute('target') || '').toLowerCase();
-    if (target && target !== '_self') return null;
+    if (target && target !== '_self' && !(allowBlank && target === '_blank')) return null;
     const rawHref = anchor.getAttribute('href');
     if (!rawHref || rawHref.startsWith('#') || /^javascript:/i.test(rawHref) || /^mailto:/i.test(rawHref)) return null;
     let urlObj = null;
     try { urlObj = new URL(rawHref, window.location.href); } catch (_) { return null; }
+    normalizeSameSiteHost(urlObj);
     if (!isTurboEligibleUrl(urlObj)) return null;
     // 仅同页 hash 跳转交给浏览器原生平滑滚动
     if (urlObj.pathname === window.location.pathname && urlObj.search === window.location.search && urlObj.hash) return null;
