@@ -35,7 +35,7 @@
 | 文件 | 职责 |
 |---|---|
 | `src/turbo/rules.js` | PHPWind URL 白/黑名单、同站 host/协议归一化、字符集解码、`meta refresh`/JS 重定向提取、表单参数序列化 |
-| `src/turbo/cache.js` | `createPageCache()`：LRU 预取缓存、in-flight 去重、`fetchPageHtml()`（含 302/meta-refresh 自动链式跟随） |
+| `src/turbo/cache.js` | `createPageCache()`：LRU 预取缓存（30s TTL，过期条目即删）、in-flight 去重、`fetchPageHtml()`（含 302/meta-refresh 自动链式跟随；流式读取响应体，在返回的 Promise 上挂 `progress` 供渐进上屏与流式预热，条目带 `timing` 供埋点） |
 | `src/turbo/runtime.js` | `createPhpwindRuntime()`：`<head>`+`<body>` 站点样式同步、PHPWind 单例复位（`read.menu` 置顶 + `ajax.request` 置空 + `WYSIWYD`/`editor` 清理）、`document.write` 槽位与脚本并发预拉取重放 |
 | `src/turbo/engine.js` | `createTurboEngine(options)`：独立可复用的 SPA 导航引擎，通过 `turbo.use(plugin)` 与任意 UI 方案对接 |
 
@@ -48,8 +48,8 @@
 | `src/ui/themes/dark/color_utils.js` | `parseColor()`、WCAG 相对亮度、HSL 转换与深色彩色字柔和提亮 `brightenDarkTextColor()` |
 | `src/ui/themes/dark/icons.js` | `svgUri()`、透明矢量 SVG 图标集与首帧 CSS 替换规则 `buildCssIconRules()` |
 | `src/ui/themes/dark/styles/{base,pages,components}.js` | 基础布局、各子页专用样式、通用组件/设置面板样式与 `buildMainCss()` / `buildIframeCss()` |
-| `src/ui/themes/dark/css_compiler.js` | 站点 `<style>`/`<link>` 规则级自动暗化编译器（输出 `:where(...)` 到 `#sp-dark-auto-css`） |
-| `src/ui/themes/dark/theme.js` | `createDarkTheme({ store })`：实现 Theme 契约（0ms 根属性、主样式单次挂载、CSSOM 重编、内联色扫描、同源 `iframe` 暗化） |
+| `src/ui/themes/dark/css_compiler.js` | 站点 `<style>`/`<link>` 规则级自动暗化编译器（输出 `:where(...)` 到 `#sp-dark-auto-css`）；按样式表缓存编译结果（`compiledSheetCache`，上限 40），输出未变时不重写 `textContent` |
+| `src/ui/themes/dark/theme.js` | `createDarkTheme({ store })`：实现 Theme 契约（0ms 根属性、主样式单次挂载、CSSOM 重编、内联色扫描、同源 `iframe` 暗化）；切页时 `ctx.stylesChanged === false` 且样式表数量不变则跳过重编，内联色扫描用 `WeakSet` 跳过已适配节点 |
 | `src/ui/components/progress_bar.js` | 顶部加载进度条组件（消费 Turbo `onProgress`，切页保活） |
 | `src/ui/components/board_announcement.js` | 版块公告折叠组件（`routes: ['thread']`） |
 | `src/ui/components/pinned_threads.js` | 版块置顶帖折叠组件（`routes: ['thread']`） |
@@ -140,9 +140,19 @@
    - `post.php` GET 页已纳入 Turbo（排除 `step=2`、`action=del`，表单原生提交）；`PAGE_REPLAY_SCRIPT_RE` 确保 `wind_c_editor.js` 每次进入 `post.php` 从缓存重跑，离开到 `read.php` 时不污染快速发帖。
    - **渐进上屏（`createPreviewer`）**：`cache.fetchPageHtml` 流式读取响应体并在 Promise 上挂 `progress`；`index/thread/read/search` 与只读的 `u.php` 页（表单页 profile/message/post 不预览，防止预览期间的输入被冲掉）在响应头到达 `PREVIEW_DELAY_MS`（100ms）后仍未下载完、且 `#main` 之后已到达 ≥ `PREVIEW_MIN_MAIN_CHARS` 字符时，再等 `PREVIEW_GRACE_MS`（40ms，数据常成批到达，期间下载完成就跳过预览）后，先用截至最后一个 `>` 的部分 HTML 预览上屏一次（推入历史、进度停在 90），下载完成后最终替换（不再推历史；预览期间用户滚动过则保留位置）。meta refresh 跳转页不预览。控制台 `localStorage.spTurboStream = '0'` 可关闭以对比。下载过程中 `warmScriptsWhileStreaming()` 按已到达的 HTML 增量预热 body 内同源脚本（首页 widget 不必等整页下完才开始请求）。
    - **脚本重放可被作废**：`swapDocumentFromHtml` 在替换 DOM 前调用 `runtime.cancelHydration()`，仍在等网络的旧页重放不会在新页执行、也不会清理新页的 `data-sp-script-slot`。body 内动态脚本（首页 widget 的 `.php`）按 30s 缓存，悬停预取到 HTML 后由 `warmPageScripts()` 提前拉取。
+   - **悬停预取**：`pointerenter` 65ms 后预取，同时最多 `HOVER_PREFETCH_MAX_INFLIGHT`（2）个在途；`pointerdown` 点击在即不受限。**`message.php` 不做悬停预取**（`HOVER_PREFETCH_UNSAFE_RE`）：打开即把短消息标记为已读，悬停误触会产生副作用；新增有副作用的 GET 页时同样加进该正则。
    - `search.php` 搜索表单在 `submit` 阶段由 `submitSearchForm()` 接管（支持 `GET`/`POST`）；其他表单一律原生放行并清空预加载缓存。
 7. **样式权重顺序注意点**：
    - `buildMainCss()` 拼接顺序为 `base -> pages -> components`，因此 `components.js` 中基础 `input` 必须使用 `:where(:not(...))` 降低权重，且 `.input` 必须排除 `[data-sp-title-wrap="1"]`，避免覆盖 `pages.js` 中 `post.php` 标题输入框与 `:focus` 样式。
+8. **性能实测与调试（`[SP perf]`）**：
+   - 站点控制台执行 `localStorage.spTurboDebug = '1'` 后每次切页输出一行：`total` 与分段 `fetch/parse/prepare/styles(same)/transform/swap/hydrate/afterHydrate/scroll`，以及注记：
+     - `cache=hit|inflight|miss|bypass`（`inflight` 表示点击时接上了悬停/按下预取）；`server`=请求发出到响应头；`download`=正文传输耗时/HTML 大小；`headStart`=预取比点击提前多少。
+     - `stream=ms:KB,...`：数据分批到达时间线（距响应头 ms : 累计 KB，间隔 ≥50ms 记为新一批）。
+     - `preview=Xms/YKB`：渐进预览在点击后 X ms 上屏、当时已到达 Y KB；`preview=skip(原因)`：`ready@Xms`（内容到 X ms 才够、随即下完）、`short`、`nomain`、`refresh`、`rejected`。
+     - `scripts`/`scriptWait`/`slowest`：脚本重放数量、等待网络耗时与最慢脚本；`firstPaint`：点击到新内容真正绘制（rAF 后的下一个任务）。
+   - `localStorage.spTurboStream = '0'` 关闭渐进上屏做对照。
+   - **实测基线（2026-12，spring-plus.net）**：客户端每次切页自身耗时 10–60ms；命中缓存 20–145ms 上屏（约 200KB 的长帖主要是浏览器排版）；未命中时服务器到响应头约 400ms，`job.php` 上/下主题约 775ms（302 两跳）。下载阶段两种形态：**头部停顿**（先到 4–33KB 页头，250–560ms 后其余一次到齐，服务器在生成帖子，预览无从提前，多数 read/job 页属此类）与偶发**尾部停顿**（主体已到、最后 1–11KB 卡 650–1000ms，预览可提前 0.5–1s）。首页 widget `new.php` 320–1300ms，不阻塞首屏。结论：剩余耗时基本在服务器端。
+   - **产品决策**：不做“自动预取下一页/下一主题”（用户 2026-12 明确拒绝），如需再提先征得同意。
 
 ---
 
@@ -164,12 +174,12 @@
 
 运行 `node spring_plus_dark/build.js && node spring_plus_dark/test/run.js`，覆盖 **7 组独立套件**：
 
-1. **Suite 1 — 静态性能与四层构建审计**：校验双域名 `@match`、四层模块标识、权重护栏、零违禁 API 与产物体积上限。
+1. **Suite 1 — 静态性能与四层构建审计**：校验双域名 `@match`、四层模块标识、权重护栏、零违禁 API 与产物体积上限（280KB）。
 2. **Suite 2 — 3,000+ 节点性能基准与空版主列折叠**。
 3. **Suite 3 — 公告/置顶自动收起、设置面板、6 项精简菜单与第 2 页回归**。
 4. **Suite 4 — CSSOM 自动暗化编译器与布局识别**。
-5. **Suite 5 — Turbo 无白闪切页引擎全链路**（含 `post.php`、`search.php` POST、`buytopic`、`document.write` 槽位、PHPWind 单例复位等）。
+5. **Suite 5 — Turbo 无白闪切页引擎全链路**（含 `post.php`、`search.php` POST、`buytopic`、`document.write` 槽位、PHPWind 单例复位、旧页慢脚本重放作废、悬停预取跳过 `message.php` 等）。
 6. **Suite 6 — 失效图片与破损头像兜底**。
-7. **Suite 7 — Turbo 内核零 UI 依赖隔离验证、`customSwap` 按路由接管与 `UiManager` 组件生命周期**：脱离 `src/ui/` 与 `src/app/` 独立运行 `CORE_MODULES + TURBO_MODULES`，接入第三方自定义 UI 适配器并验证钩子顺序、样式/常驻节点保活、`customSwap` 混合接管及路由级组件挂载/卸载。
+7. **Suite 7 — Turbo 内核零 UI 依赖隔离验证、`customSwap` 按路由接管与 `UiManager` 组件生命周期**：脱离 `src/ui/` 与 `src/app/` 独立运行 `CORE_MODULES + TURBO_MODULES`，接入第三方自定义 UI 适配器并验证钩子顺序、样式/常驻节点保活、`customSwap` 混合接管及路由级组件挂载/卸载；另含站点样式不变时的同步跳过、`[SP perf]` 埋点输出，以及流式渐进上屏（预览后补全不重复推历史、成批到达跳过预览、流式预热 body 脚本、`u.php` 预览而 `profile.php` 不预览）。
 
 **新增功能或修复 Bug 时，请务必在 `test/run.js` 中补充对应回归用例。**
