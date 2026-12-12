@@ -24,6 +24,7 @@ function createTurboEngine(options) {
     let metaRefreshTimer = null;
     let hoverTimer = null;
     let hoverHref = '';
+    let hoverPrefetchInflight = 0;
     let started = false;
 
     function isOwnedStyle(styleEl) {
@@ -58,22 +59,32 @@ function createTurboEngine(options) {
         return out;
     }
 
-    async function swapDocumentFromHtml(html, finalUrl, pushHistory, restoreScrollY) {
+    // isPreview：渐进上屏的预览（仅用已到达的部分 HTML 上屏 + 挂载组件，不重放脚本），返回是否已上屏
+    async function swapDocumentFromHtml(html, finalUrl, pushHistory, restoreScrollY, perfTrace, isPreview) {
+        const outer = perfTrace || NOOP_PERF_TRACE;
+        const trace = isPreview ? Object.assign({}, NOOP_PERF_TRACE, { markPaint: () => outer.markPaint() }) : outer;
         clearTimeout(metaRefreshTimer);
         metaRefreshTimer = null;
+        // 先于任何 DOM 改动读取：scrollY 会强制同步布局
+        const prevScrollY = window.scrollY || 0;
 
         const parser = new DOMParser();
         const nextDoc = parser.parseFromString(html, 'text/html');
         const pendingRedir = extractHtmlRedirect(html, finalUrl);
+        trace.lap('parse');
         if (
             !nextDoc ||
             !nextDoc.body ||
             (!nextDoc.getElementById('wrapA') && !nextDoc.getElementById('main')) ||
             (pendingRedir && !isTurboEligibleUrl(pendingRedir.urlObj))
         ) {
+            if (isPreview) return false;
+            trace.note('fallback', 'no-forum-shell');
+            trace.end();
             window.location.href = finalUrl;
-            return;
+            return false;
         }
+        if (isPreview && pendingRedir) return false;
 
         const prevRoute = route;
         const nextRoute = parseRoute(finalUrl);
@@ -86,6 +97,8 @@ function createTurboEngine(options) {
             finalUrl,
             pushHistory,
             restoreScrollY,
+            stylesChanged: true,
+            isPreview: Boolean(isPreview),
             document
         };
 
@@ -95,24 +108,35 @@ function createTurboEngine(options) {
         // 1. 替换 body 前同步更新路由状态与根属性（0ms 无跳动）
         route = nextRoute;
         emitHook('onRouteChange', ctx);
+        trace.lap('prepare');
 
         // 2. 同步 <head> + <body> 内嵌站点样式，并通知 UI 层编译/适配
-        await runtime.syncHeadStylesheets(nextDoc, finalUrl);
+        ctx.stylesChanged = (await runtime.syncHeadStylesheets(nextDoc, finalUrl)) !== false;
         emitHook('onHeadStylesSynced', ctx);
+        trace.lap(ctx.stylesChanged ? 'styles' : 'styles(same)');
 
         // 3. 在内存中预处理新 DOM，上屏即最终态（零回流跳动）
         emitHook('onTransformIncoming', ctx);
+        trace.lap('transform');
 
         // 4. 更新标题与历史栈
         if (nextDoc.title) document.title = nextDoc.title;
         if (pushHistory) {
             try {
-                window.history.replaceState({ spTurbo: true, scrollY: window.scrollY || 0 }, '', window.location.href);
+                window.history.replaceState({ spTurbo: true, scrollY: prevScrollY }, '', window.location.href);
                 window.history.pushState({ spTurbo: true, scrollY: 0 }, '', finalUrl);
             } catch (_) { /* ignore */ }
         }
 
         // 5. 默认 DOM 原子替换（或交由自定义 UI 的 customSwap 逃生舱按路由接管）
+        // 新内容上屏即结束进度条；脚本重放（如首页 widget）在后台继续，不再拖住进度条
+        let progressDone = false;
+        const finishProgress = () => {
+            if (progressDone) return;
+            progressDone = true;
+            emitHook('onProgress', 100);
+        };
+        runtime.cancelHydration();
         const defaultSwap = async () => {
             if (document.body) {
                 document.body.id = nextDoc.body.id || '';
@@ -134,13 +158,28 @@ function createTurboEngine(options) {
                 document.body.appendChild(frag);
                 for (let i = 0; i < extras.length; i++) document.body.appendChild(extras[i]);
             }
+            trace.markPaint();
 
             // 6. 重置 PHPWind 运行时容器并执行上屏后挂载与脚本重放
             runtime.resetRuntimeState();
             const liveCtx = Object.assign({}, ctx, { body: document.body });
             emitHook('onAfterSwap', liveCtx);
-            await runtime.hydratePageScripts(nextScripts, finalUrl);
+            if (isPreview) {
+                emitHook('onProgress', 90);
+                return;
+            }
+            finishProgress();
+            trace.lap('swap');
+            const hs = trace.enabled ? { inline: 0, replayed: 0, loaded: 0, waitMs: 0, slowMs: 0, slowSrc: '' } : null;
+            await runtime.hydratePageScripts(nextScripts, finalUrl, hs);
+            trace.lap('hydrate');
+            if (hs) {
+                trace.note('scripts', `${hs.inline}inline/${hs.replayed}replay/${hs.loaded}load`);
+                trace.note('scriptWait', `${Math.round(hs.waitMs)}ms`);
+                if (hs.slowMs >= 30) trace.note('slowest', `${shortUrl(hs.slowSrc)}(${Math.round(hs.slowMs)}ms)`);
+            }
             emitHook('onAfterHydrate', liveCtx);
+            trace.lap('afterHydrate');
         };
 
         let handledByCustomSwap = false;
@@ -157,9 +196,10 @@ function createTurboEngine(options) {
         if (!handledByCustomSwap) {
             await defaultSwap();
         }
+        if (!isPreview) finishProgress();
 
         // 延时跳转站内提示页同样走无闪跟随
-        if (pendingRedir && isTurboEligibleUrl(pendingRedir.urlObj)) {
+        if (!isPreview && pendingRedir && isTurboEligibleUrl(pendingRedir.urlObj)) {
             const waitMs = Math.max(800, pendingRedir.delaySec * 1000);
             metaRefreshTimer = setTimeout(() => {
                 metaRefreshTimer = null;
@@ -182,12 +222,110 @@ function createTurboEngine(options) {
             if (hashTarget && hashTarget.scrollIntoView) hashTarget.scrollIntoView();
             else window.scrollTo(0, 0);
         }
+        trace.lap('scroll');
+        trace.end();
+        return true;
+    }
+
+    function shortUrl(urlStr) {
+        try {
+            const u = new URL(urlStr, window.location.href);
+            return (u.pathname + u.search).slice(0, 80);
+        } catch (_) {
+            return String(urlStr).slice(0, 80);
+        }
+    }
+
+    // 渐进上屏：下载未完成时用已到达的部分 HTML 先上屏一次，下载完成后再做最终替换
+    function createPreviewer(progress, nav) {
+        if (!progress || !progress.subs || !isProgressiveEnabled()) return null;
+        const result = { shown: false, scrollY: 0, atMs: 0, kb: 0, skip: '' };
+        let routeOk = false;
+        let mainAt = -1;
+        let readyAt = 0;
+        let timer = null;
+        let stopped = false;
+        let running = null;
+        const check = () => {
+            if (stopped || activeNavController !== nav.controller) return;
+            if (!progress.headersAt || !progress.finalUrl) return;
+            const text = progress.text;
+            if (!routeOk) {
+                if (PREVIEW_ROUTES.indexOf(parseRoute(progress.finalUrl).name) === -1) {
+                    stopped = true;
+                    return;
+                }
+                routeOk = true;
+            }
+            if (/<meta\b[^>]*http-equiv\s*=\s*["']?refresh/i.test(text.slice(0, 4096))) {
+                stopped = true;
+                result.skip = 'refresh';
+                return;
+            }
+            if (mainAt < 0) mainAt = text.search(PREVIEW_MAIN_RE);
+            if (mainAt < 0 || text.length - mainAt < PREVIEW_MIN_MAIN_CHARS) return;
+            const now = perfNow();
+            if (!readyAt) readyAt = now;
+            const wait = Math.max(progress.headersAt + PREVIEW_DELAY_MS, readyAt + PREVIEW_GRACE_MS) - now;
+            if (wait > 0) {
+                if (!timer) timer = setTimeout(() => { timer = null; check(); }, wait);
+                return;
+            }
+            stopped = true;
+            // 截到最后一个完整标签，避免半截属性/标签进入解析
+            const partial = text.slice(0, text.lastIndexOf('>') + 1);
+            running = swapDocumentFromHtml(partial, progress.finalUrl, nav.pushHistory, nav.restoreScrollY, nav.trace, true)
+                .then((ok) => {
+                    if (!ok) {
+                        result.skip = 'rejected';
+                        return;
+                    }
+                    result.shown = true;
+                    result.scrollY = window.scrollY || 0;
+                    result.atMs = Math.round(perfNow() - nav.clickAt);
+                    result.kb = Math.round(partial.length / 1024);
+                }, () => {});
+        };
+        const stop = () => {
+            stopped = true;
+            clearTimeout(timer);
+            const i = progress.subs.indexOf(check);
+            if (i !== -1) progress.subs.splice(i, 1);
+        };
+        progress.subs.push(check);
+        check();
+        return {
+            stop,
+            async settle() {
+                stop();
+                if (running) await running;
+                // 未预览原因：nomain=没有 #main；short=#main 后内容不足；ready@X=到 X ms（距响应头）才够，随即下完
+                if (!result.shown && routeOk && !result.skip) {
+                    result.skip = mainAt < 0 ? 'nomain' : (readyAt ? `ready@${Math.round(readyAt - progress.headersAt)}ms` : 'short');
+                }
+                return result;
+            }
+        };
+    }
+
+    // 边下载边预热 body 内同源脚本（如首页 widget），不必等整页下完才开始请求
+    function warmScriptsWhileStreaming(progress) {
+        if (!progress || !progress.subs || progress.warming) return;
+        progress.warming = true;
+        let scanned = 0;
+        progress.subs.push(() => {
+            const end = progress.text.lastIndexOf('>') + 1;
+            if (end > scanned && progress.finalUrl) {
+                scanned = runtime.warmPageScripts(progress.text.slice(0, end), progress.finalUrl, scanned);
+            }
+        });
     }
 
     async function navigate(urlStr, navOpts) {
         const o = navOpts || {};
         const pushHistory = o.pushHistory !== false;
         const restoreScrollY = typeof o.restoreScrollY === 'number' ? o.restoreScrollY : null;
+        const trace = createPerfTrace(`nav ${shortUrl(urlStr)}`);
 
         clearTimeout(metaRefreshTimer);
         metaRefreshTimer = null;
@@ -198,18 +336,54 @@ function createTurboEngine(options) {
         activeNavController = controller;
         emitHook('onProgress', 35);
 
+        let previewer = null;
         try {
             const bypassCache = Boolean(o.bypassCache || (pushHistory && urlStr === route.url));
-            const entry = await cache.fetchPageHtml(urlStr, controller ? controller.signal : undefined, bypassCache);
-            if (activeNavController !== controller) return;
-            emitHook('onProgress', 85);
-            await swapDocumentFromHtml(entry.html, entry.finalUrl, pushHistory, restoreScrollY);
-            emitHook('onProgress', 100);
+            const clickAt = perfNow();
+            if (trace.enabled) {
+                trace.note('cache', bypassCache ? 'bypass' : (cache.has(urlStr) ? 'hit' : (cache.isInflight(urlStr) ? 'inflight' : 'miss')));
+            }
+            const pending = cache.fetchPageHtml(urlStr, controller ? controller.signal : undefined, bypassCache);
+            warmScriptsWhileStreaming(pending.progress);
+            previewer = createPreviewer(pending.progress, { controller, pushHistory, restoreScrollY, trace, clickAt });
+            const entry = await pending;
+            trace.lap('fetch');
+            const tm = entry.timing;
+            // 命中缓存时 timing 属于早先那次下载，不再输出以免误读
+            if (trace.enabled && tm && tm.done && tm.done >= clickAt) {
+                // server=请求发出到响应头（服务器处理）；download=正文传输；headStart=预取比点击提前多少
+                trace.note('server', `${Math.round(tm.headers - tm.start)}ms`);
+                trace.note('download', `${Math.round(tm.done - tm.headers)}ms/${Math.round(entry.html.length / 1024)}KB`);
+                if (tm.start < clickAt) trace.note('headStart', `${Math.round(clickAt - tm.start)}ms`);
+                const bursts = pending.progress && pending.progress.bursts;
+                if (bursts && bursts.length) {
+                    trace.note('stream', bursts.map((b) => `${Math.max(0, Math.round(b[0]))}:${Math.round(b[1] / 1024)}K`).join(','));
+                }
+            }
+            const pv = previewer ? await previewer.settle() : null;
+            if (activeNavController !== controller) {
+                trace.note('aborted', 'superseded');
+                trace.end();
+                return;
+            }
+            if (pv && pv.shown) {
+                // 预览已推入历史；预览期间用户滚动过则保留其位置，否则沿用 restoreScrollY / 锚点 / 顶部
+                trace.note('preview', `${pv.atMs}ms/${pv.kb}KB`);
+                const curY = window.scrollY || 0;
+                await swapDocumentFromHtml(entry.html, entry.finalUrl, false, curY !== pv.scrollY ? curY : restoreScrollY, trace);
+            } else {
+                if (pv && pv.skip) trace.note('preview', `skip(${pv.skip})`);
+                emitHook('onProgress', 85);
+                await swapDocumentFromHtml(entry.html, entry.finalUrl, pushHistory, restoreScrollY, trace);
+            }
         } catch (err) {
             if (err && err.name === 'AbortError') return;
+            trace.note('fallback', (err && err.message) || 'error');
+            trace.end();
             emitHook('onProgress', 0);
             window.location.href = urlStr;
         } finally {
+            if (previewer) previewer.stop();
             if (activeNavController === controller) activeNavController = null;
         }
     }
@@ -248,7 +422,6 @@ function createTurboEngine(options) {
                 cache.clear();
                 emitHook('onProgress', 85);
                 await swapDocumentFromHtml(buyHtml, respUrl, true, 0);
-                emitHook('onProgress', 100);
                 return;
             }
 
@@ -275,7 +448,6 @@ function createTurboEngine(options) {
                 window.history.replaceState({ spTurbo: true, scrollY: savedScrollY }, '', freshEntry.finalUrl);
             } catch (_) { /* ignore */ }
             await swapDocumentFromHtml(freshEntry.html, freshEntry.finalUrl, false, savedScrollY);
-            emitHook('onProgress', 100);
         } catch (_) {
             btn.removeAttribute('data-sp-buying');
             btn.disabled = origDisabled;
@@ -341,7 +513,6 @@ function createTurboEngine(options) {
                 if (activeNavController !== controller) return;
                 emitHook('onProgress', 90);
                 await swapDocumentFromHtml(nextEntry.html, nextEntry.finalUrl, true, 0);
-                emitHook('onProgress', 100);
                 return;
             }
 
@@ -353,7 +524,6 @@ function createTurboEngine(options) {
                         const nextEntry = await cache.fetchPageHtml(u.href, controller ? controller.signal : undefined, true);
                         if (activeNavController !== controller) return;
                         await swapDocumentFromHtml(nextEntry.html, nextEntry.finalUrl, true, 0);
-                        emitHook('onProgress', 100);
                         return;
                     }
                 }
@@ -365,7 +535,6 @@ function createTurboEngine(options) {
                 cache.set(finalUrlObj.href, { html, finalUrl: finalUrlObj.href, ts: Date.now() });
             }
             await swapDocumentFromHtml(html, finalUrlObj.href, true, 0);
-            emitHook('onProgress', 100);
         } catch (err) {
             if (err && err.name === 'AbortError') return;
             if (btn) {
@@ -380,9 +549,19 @@ function createTurboEngine(options) {
         }
     }
 
-    function prefetch(urlStr) {
+    // isHover：悬停猜测，受并发上限约束；pointerdown 点击在即，不受限
+    function prefetch(urlStr, isHover) {
         if (!urlStr || urlStr === route.url || cache.has(urlStr) || cache.isInflight(urlStr)) return;
-        cache.fetchPageHtml(urlStr).catch(() => {});
+        if (isHover && hoverPrefetchInflight >= HOVER_PREFETCH_MAX_INFLIGHT) return;
+        if (isHover) hoverPrefetchInflight++;
+        const pending = cache.fetchPageHtml(urlStr);
+        warmScriptsWhileStreaming(pending.progress);
+        pending
+            .then((entry) => runtime.warmPageScripts(entry.html, entry.finalUrl))
+            .catch(() => {})
+            .finally(() => {
+                if (isHover) hoverPrefetchInflight--;
+            });
     }
 
     function bindEvents() {
@@ -411,7 +590,7 @@ function createTurboEngine(options) {
             if (!isEnabled()) return;
             const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
             const urlObj = getAnchorTurboUrl(anchor, route);
-            if (!urlObj) return;
+            if (!urlObj || !isHoverPrefetchSafeUrl(urlObj)) return;
             const href = urlObj.href;
             if (href === route.url || cache.has(href) || cache.isInflight(href)) return;
             if (hoverHref === href && hoverTimer) return;
@@ -420,7 +599,7 @@ function createTurboEngine(options) {
             hoverTimer = setTimeout(() => {
                 hoverTimer = null;
                 hoverHref = '';
-                prefetch(href);
+                prefetch(href, true);
             }, 65);
         }, true);
 
@@ -439,7 +618,7 @@ function createTurboEngine(options) {
             const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
             const urlObj = getAnchorTurboUrl(anchor, route);
             if (!urlObj) return;
-            prefetch(urlObj.href);
+            prefetch(urlObj.href, false);
         }, true);
 
         // 2. 拦截同站链接点击 -> 零白闪无缝切页

@@ -19,6 +19,33 @@ function isTurboEligibleUrl(urlObj) {
     return TURBO_ALLOWED_RE.test(urlObj.pathname);
 }
 
+// 悬停预取不请求有副作用的页面（message.php 打开即标记已读）
+const HOVER_PREFETCH_UNSAFE_RE = /^\/message\.php$/i;
+const HOVER_PREFETCH_MAX_INFLIGHT = 2;
+
+// 渐进上屏：仅大页面；已到达内容含 #main 且其后够多，响应头到达后再等一小段仍未下完时先显示
+// u.php 为只读个人页（实测偶发尾部停顿：主体已到、最后几 KB 卡 0.7s）；
+// profile/message/post 等表单页不预览，避免预览期间的输入被最终替换冲掉
+const PREVIEW_ROUTES = ['index', 'thread', 'read', 'search', 'u'];
+const PREVIEW_MIN_MAIN_CHARS = 8000;
+const PREVIEW_DELAY_MS = 100;
+// 数据常成批到达：条件满足后再等这么久，期间下载完成就跳过预览，免得白做一次替换
+const PREVIEW_GRACE_MS = 40;
+const PREVIEW_MAIN_RE = /\bid\s*=\s*["']?main["'\s>]/i;
+
+// localStorage.spTurboStream = '0' 关闭渐进上屏（对比用）
+function isProgressiveEnabled() {
+    try {
+        return !(window.localStorage && window.localStorage.getItem('spTurboStream') === '0');
+    } catch (_) {
+        return true;
+    }
+}
+
+function isHoverPrefetchSafeUrl(urlObj) {
+    return Boolean(urlObj) && !HOVER_PREFETCH_UNSAFE_RE.test(urlObj.pathname);
+}
+
 function isIndexSummaryWidgetAnchor(anchor, route) {
     if (!route || route.name !== 'index' || !anchor || !anchor.closest) return false;
     const cell = anchor.closest('td');

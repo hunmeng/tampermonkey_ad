@@ -30,7 +30,7 @@ function runStaticAudit() {
     assert.ok(!codeOnly.includes(':has('), 'must have ZERO streaming :has() invalidators');
     assert.ok(source.includes('.input:not([data-sp-title-wrap="1"])'), 'components.js .input rule must not re-border post.php title wrapper');
     assert.ok(source.includes('input:where(:not([type="checkbox"])'), 'components.js input base rule uses :where() so :focus and title input win specificity');
-    assert.ok(source.length < 260000, `built bundle should stay lean (<260KB), got ${source.length} chars`);
+    assert.ok(source.length < 280000, `built bundle should stay lean (<280KB), got ${source.length} chars`);
     console.log(`[PASS] Suite 1: Static performance & modular build audit (${(source.length / 1024).toFixed(1)} KB)`);
 }
 
@@ -931,9 +931,19 @@ async function runTurboNavigationTests() {
             const isUnlocked = htmlStr.includes('UNLOCKED_LINK_2535702');
             const isDupErr = htmlStr.includes('DUP_BUY_ERR');
             const isPostEditor = htmlStr.includes('POST_EDITOR_MARKER');
+            const isSlow = htmlStr.includes('SLOW_WIDGET_MARKER');
             const h = new MockEl('head');
             const b = new MockEl('body');
-            if (isPostEditor) {
+            if (isSlow) {
+                const wrap = new MockEl('div', { id: 'wrapA' });
+                const main = new MockEl('div', { id: 'main', textContent: 'SLOW_PAGE' });
+                const box = new MockEl('div', { id: 'slow_widget_box' });
+                box.appendChild(new MockEl('script', { attrs: { src: 'data/slow_widget.php' } }));
+                main.appendChild(box);
+                main.appendChild(new MockEl('script', { textContent: 'window.__spSlowTail = 1;' }));
+                wrap.appendChild(main);
+                b.appendChild(wrap);
+            } else if (isPostEditor) {
                 h.appendChild(new MockEl('script', { attrs: { src: 'js/wind_c_editor.js' } }));
                 const wrap = new MockEl('div', { id: 'wrapA' });
                 const main = new MockEl('div', { id: 'main', textContent: 'POST_EDITOR_CONTENT' });
@@ -997,7 +1007,7 @@ async function runTurboNavigationTests() {
                 b.appendChild(wrap);
             }
             return {
-                title: isPostEditor ? '发表新帖 - 南+' : (isU ? '用户中心 - 南+' : (isProfile ? '设置中心 - 南+' : (isSearchResults ? '搜索结果: RPG - 南+' : (isUnlocked ? '已解锁帖子 - 南+' : (isDupErr ? '您已经购买此帖 - 南+' : '茶馆 - 南+'))))),
+                title: isSlow ? '慢挂件页 - 南+' : isPostEditor ? '发表新帖 - 南+' : (isU ? '用户中心 - 南+' : (isProfile ? '设置中心 - 南+' : (isSearchResults ? '搜索结果: RPG - 南+' : (isUnlocked ? '已解锁帖子 - 南+' : (isDupErr ? '您已经购买此帖 - 南+' : '茶馆 - 南+'))))),
                 head: h,
                 body: b,
                 createElement: (t) => new MockEl(t),
@@ -1055,7 +1065,12 @@ async function runTurboNavigationTests() {
         fetchLog.push(opts && opts.method === 'POST' ? `POST:${urlStr}:${opts.body}` : urlStr);
         let bodyText = '<html><head></head><body>FID9_PAGE</body></html>';
         let respUrl = urlStr.split('#')[0];
-        if (urlStr.includes('search.php') && opts && opts.method === 'POST') {
+        if (urlStr.includes('tid-777')) {
+            bodyText = '<html><head></head><body>SLOW_WIDGET_MARKER<div id="slow_widget_box"><script src="data/slow_widget.php"></script></div></body></html>';
+        } else if (urlStr.includes('slow_widget.php')) {
+            await new Promise((r) => setTimeout(r, 60));
+            bodyText = 'window.__spSlowWidgetRan = 1;';
+        } else if (urlStr.includes('search.php') && opts && opts.method === 'POST') {
             respUrl = 'https://www.spring-plus.net/search.php?step=2&sid=99';
             bodyText = '<html><head></head><body><div id="wrapA"><div id="main">SEARCH_RESULTS_RPG</div></div></body></html>';
         } else if (urlStr.includes('wind_c_editor.js')) {
@@ -1170,6 +1185,14 @@ async function runTurboNavigationTests() {
     await new Promise((r) => setTimeout(r, 30));
     assert.strictEqual(fetchLog.length, 3, 'hover-prefetched click used 0 extra fetches');
     assert.strictEqual(htmlEl.getAttribute('data-sp-page'), 'fixed');
+
+    // D2. Hovering message.php (opening marks PMs read) must NOT prefetch
+    const linkMsg = new MockEl('a', { attrs: { href: 'message.php?action-read-mid-1.html' }, textContent: '短消息' });
+    bodyEl.appendChild(linkMsg);
+    (docListeners.pointerenter || []).forEach((fn) => fn({ target: linkMsg }));
+    await new Promise((r) => setTimeout(r, 90));
+    assert.strictEqual(fetchLog.length, 3, 'hover over message.php link does not prefetch (side effect: marks message read)');
+    linkMsg.remove();
 
     // E. popstate restores cache & scrollY (and body widget JS is served from externalScriptCache -> 0 extra fetches!)
     locObj.href = 'https://www.spring-plus.net/thread.php?fid-9.html';
@@ -1337,6 +1360,26 @@ async function runTurboNavigationTests() {
     assert.strictEqual(hintPrevented, true, 'post.php #editor-main hint link with apex/http + target="_blank" MUST use zero-flash Turbo');
     await new Promise((r) => setTimeout(r, 40));
     assert.strictEqual(locObj.href, 'https://www.spring-plus.net/thread.php?fid-48.html.html.html', 'http + apex host normalized to current https www host cleanly');
+
+    // S. Hover prefetch warms body scripts; leaving a page while its slow widget script is still loading
+    //    must cancel that replay (no old-page code on the new page, hooks restored, new page's slots untouched)
+    const linkSlow = new MockEl('a', { attrs: { href: 'read.php?tid-777.html' }, textContent: '慢挂件帖' });
+    bodyEl.appendChild(linkSlow);
+    const docAddBefore = doc.addEventListener;
+    (docListeners.pointerenter || []).forEach((fn) => fn({ target: linkSlow }));
+    await new Promise((r) => setTimeout(r, 80));
+    assert.ok(fetchLog.some((u) => u.includes('slow_widget.php')), 'hover prefetch of HTML also warms its body widget script');
+    (docListeners.click || []).forEach((fn) => fn({ target: linkSlow, button: 0, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 5));
+    assert.strictEqual(doc.title, '慢挂件页 - 南+', 'slow page painted while its widget script is still loading');
+    assert.notStrictEqual(doc.addEventListener, docAddBefore, 'hydration hooks installed while waiting');
+    (docListeners.click || []).forEach((fn) => fn({ target: linkU, button: 0, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 120));
+    assert.strictEqual(doc.title, '用户中心 - 南+');
+    assert.strictEqual(fetchLog.filter((u) => u.includes('slow_widget.php')).length, 1, 'warmed widget script fetched once and reused by hydration');
+    assert.strictEqual(win.__spSlowWidgetRan, undefined, 'stale widget script from the left page must NOT run on the new page');
+    assert.strictEqual(win.__spSlowTail, undefined, 'stale inline tail script from the left page must NOT run on the new page');
+    assert.strictEqual(doc.addEventListener, docAddBefore, 'cancelled hydration restores document.addEventListener');
 
     console.log('[PASS] Suite 5: Turbo nav, search.php POST submit, document.write slots, body JS replay, onload flush, prefetch, prev/next, buytopic & profile.php');
 }
@@ -1522,7 +1565,7 @@ async function runDecoupledTurboAndUiManagerTests() {
     const standaloneTurboCode = [
         "'use strict';",
         builder.assembleModules([...builder.CORE_MODULES, ...builder.TURBO_MODULES], 0),
-        'this.__exports = { parseRoute, createTurboEngine };'
+        'this.__exports = { parseRoute, createTurboEngine, createPageCache };'
     ].join('\n');
 
     const withUiMgrCode = [
@@ -1625,6 +1668,7 @@ async function runDecoupledTurboAndUiManagerTests() {
                 if (htmlStr.includes('THREAD_PAGE')) {
                     h.appendChild(new MockEl('style', { textContent: '.thread-site{color:#000}' }));
                     b.appendChild(new MockEl('div', { id: 'main', textContent: 'THREAD_BODY' }));
+                    if (htmlStr.includes('THREAD_TAIL')) b.appendChild(new MockEl('div', { id: 'thread-tail', textContent: 'TAIL' }));
                 } else {
                     h.appendChild(new MockEl('style', { textContent: '.read-site{color:#111}' }));
                     b.appendChild(new MockEl('div', { id: 'main', textContent: 'READ_BODY' }));
@@ -1720,8 +1764,8 @@ async function runDecoupledTurboAndUiManagerTests() {
     await turbo1.navigate('https://spring-plus.net/thread.php?fid-9.html', { pushHistory: true });
     assert.deepStrictEqual(hookTrace, [
         'progress:35', 'progress:85', 'beforeSwap:index->thread', 'routeChange:thread',
-        'headStylesSynced', 'transform:thread', 'afterSwap:thread', 'afterHydrate:thread', 'progress:100'
-    ], 'TurboEngine invokes UI lifecycle hooks in strict zero-flash order without any dark-mode code loaded');
+        'headStylesSynced', 'transform:thread', 'afterSwap:thread', 'progress:100', 'afterHydrate:thread'
+    ], 'TurboEngine invokes UI lifecycle hooks in strict zero-flash order (progress completes at first paint, before script hydration) without any dark-mode code loaded');
     assert.ok(env1.doc.getElementById('third-party-ui-style'), 'UI style marked data-sp-ui-style="1" is preserved across swaps');
     assert.ok(env1.doc.getElementById('third-party-dock'), 'persistent UI widget survives body.replaceChildren');
     assert.strictEqual(env1.doc.getElementById('main').getAttribute('data-custom-ui'), '1', 'in-memory transform applied before mount');
@@ -1779,7 +1823,136 @@ async function runDecoupledTurboAndUiManagerTests() {
     const syncEvents = events.slice(beforeSyncLen);
     assert.deepStrictEqual(syncEvents, ['theme.sync:read', 'globalComp.update'], 'syncAll updates only active theme & matching components');
 
-    console.log('[PASS] Suite 7: Standalone decoupled TurboEngine (0 UI deps), customSwap & UiManager route-scoped components');
+    // 3. Efficiency: unchanged site <style> kept in place (stylesChanged=false), TTL-aware cache, opt-in perf trace
+    const env3 = makeMockDomEnv('https://spring-plus.net/index.php');
+    const perfLogs = [];
+    env3.sandbox.console = { log: (...a) => perfLogs.push(a.join(' ')), warn() {}, error() {} };
+    env3.win.localStorage = { getItem: (k) => (k === 'spTurboDebug' ? '1' : null), setItem() {} };
+    vm.createContext(env3.sandbox);
+    vm.runInContext(standaloneTurboCode, env3.sandbox);
+    const { createTurboEngine: createTurbo3, createPageCache } = env3.sandbox.__exports;
+    const stylesFlags = [];
+    const turbo3 = createTurbo3();
+    turbo3.use({ onHeadStylesSynced: (ctx) => stylesFlags.push(ctx.stylesChanged) });
+    turbo3.start();
+    const siteStyles = () => env3.head.querySelectorAll('style').filter((s) => s.getAttribute('data-sp-site-style') === '1');
+
+    await turbo3.navigate('https://spring-plus.net/thread.php?fid-9.html', { pushHistory: true });
+    const threadStyleEl = siteStyles()[0];
+    assert.ok(threadStyleEl && threadStyleEl.textContent === '.thread-site{color:#000}', 'index -> thread swaps in thread site style');
+    await turbo3.navigate('https://spring-plus.net/thread.php?fid-10.html', { pushHistory: true });
+    assert.strictEqual(siteStyles().length, 1);
+    assert.strictEqual(siteStyles()[0], threadStyleEl, 'identical site <style> element kept in place across same-type pages (no style churn)');
+    await turbo3.navigate('https://spring-plus.net/read.php?tid-100.html', { pushHistory: true });
+    assert.deepStrictEqual(siteStyles().map((s) => s.textContent), ['.read-site{color:#111}'], 'differing site style replaced');
+    assert.deepStrictEqual(stylesFlags, [true, false, true], 'onHeadStylesSynced receives stylesChanged so UI can skip CSSOM recompile');
+
+    await new Promise((r) => setTimeout(r, 5));
+    const navLog = perfLogs.find((l) => l.startsWith('[SP perf] nav /thread.php?fid-10.html'));
+    assert.ok(navLog && navLog.includes('cache=miss') && navLog.includes('styles(same)') && navLog.includes('hydrate') && navLog.includes('firstPaint='), `perf trace logs per-phase timings when localStorage.spTurboDebug=1 (got: ${navLog})`);
+
+    const pc = createPageCache({ ttlMs: 20 });
+    pc.set('https://spring-plus.net/a', { html: 'x', finalUrl: 'https://spring-plus.net/a', ts: Date.now() });
+    assert.strictEqual(pc.has('https://spring-plus.net/a'), true);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.strictEqual(pc.has('https://spring-plus.net/a'), false, 'expired cache entries are not reported as cached, so hover prefetch refreshes them');
+
+    // 4. Progressive render: slow streaming download shows a preview of the arrived part first, then the final page
+    const env4 = makeMockDomEnv('https://spring-plus.net/index.php');
+    const perfLogs4 = [];
+    env4.sandbox.console = { log: (...a) => perfLogs4.push(a.join(' ')), warn() {}, error() {} };
+    env4.win.localStorage = { getItem: (k) => (k === 'spTurboDebug' ? '1' : null), setItem() {} };
+    const enc = new TextEncoder();
+    const streamResp = (url, parts) => {
+        let i = 0;
+        return {
+            ok: true, status: 200, url,
+            headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'text/html; charset=utf-8' : '') },
+            body: { getReader: () => ({ read: async () => {
+                if (i >= parts.length) return { done: true, value: undefined };
+                const part = parts[i++];
+                if (part.delay) await new Promise((r) => setTimeout(r, part.delay));
+                return { done: false, value: enc.encode(part.text) };
+            } }) }
+        };
+    };
+    const head = '<html><head><style>.thread-site{color:#000}</style></head><body><div id="wrapA"><div id="main">THREAD_PAGE';
+    const filler = '<p>' + 'x'.repeat(9000) + '</p>';
+    const tail = 'THREAD_TAIL</div></div></body></html>';
+    const fetched4 = [];
+    env4.sandbox.fetch = async (url) => {
+        fetched4.push(String(url));
+        if (url.includes('w.php')) {
+            return { ok: true, status: 200, url, headers: { get: () => 'text/javascript' }, arrayBuffer: async () => enc.encode('window.__spW = 1;').buffer };
+        }
+        if (url.includes('fid-77') || url.includes('/u.php') || url.includes('/profile.php')) {
+            return streamResp(url, [{ text: head + filler }, { text: tail, delay: 200 }]);
+        }
+        // 成批到达：#main 之后的大段内容 150ms 才到、20ms 后即下载完成 → 宽限期内完成，不应预览
+        if (url.includes('fid-79')) return streamResp(url, [{ text: head }, { text: filler, delay: 150 }, { text: tail, delay: 20 }]);
+        if (url.includes('fid-80')) {
+            return streamResp(url, [{ text: head.replace('<body>', '<body><script src="data/w.php?x=1"></script>') }, { text: filler + tail, delay: 200 }]);
+        }
+        return streamResp(url, [{ text: head + filler }, { text: tail }]);
+    };
+    let pushCount = 0;
+    const origPush = env4.win.history.pushState;
+    env4.win.history.pushState = (...a) => { pushCount++; return origPush(...a); };
+    vm.createContext(env4.sandbox);
+    vm.runInContext(standaloneTurboCode, env4.sandbox);
+    const turbo4 = env4.sandbox.__exports.createTurboEngine();
+    const log4 = [];
+    turbo4.use({
+        onProgress: (p) => log4.push(`p${p}`),
+        onAfterSwap: (ctx) => log4.push(`afterSwap:${ctx.isPreview}`),
+        onAfterHydrate: () => log4.push('afterHydrate')
+    });
+    turbo4.start();
+
+    const slowNav = turbo4.navigate('https://spring-plus.net/thread.php?fid-77.html', { pushHistory: true });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.ok(env4.doc.getElementById('main'), 'preview shows the already-arrived #main before the download finishes');
+    assert.strictEqual(env4.doc.getElementById('thread-tail'), null, 'not-yet-arrived tail is absent in the preview');
+    assert.strictEqual(pushCount, 1, 'preview pushes the history entry');
+    assert.deepStrictEqual(log4, ['p35', 'afterSwap:true', 'p90'], 'preview mounts components and parks progress at 90 without hydrating scripts');
+    await slowNav;
+    assert.ok(env4.doc.getElementById('thread-tail'), 'final swap completes the page once the download finishes');
+    assert.strictEqual(pushCount, 1, 'final swap after preview does not push a second history entry');
+    assert.deepStrictEqual(log4.slice(3), ['afterSwap:false', 'p100', 'afterHydrate'], 'final swap mounts, completes progress (never goes back to 85) and hydrates');
+
+    log4.length = 0;
+    await turbo4.navigate('https://spring-plus.net/thread.php?fid-78.html', { pushHistory: true });
+    assert.ok(!log4.includes('afterSwap:true'), 'fast download (done within the preview delay) swaps once, without a preview');
+    assert.strictEqual(pushCount, 2);
+
+    log4.length = 0;
+    await turbo4.navigate('https://spring-plus.net/thread.php?fid-79.html', { pushHistory: true });
+    assert.ok(!log4.includes('afterSwap:true'), 'burst arrival (download completes within the grace window) skips the wasted preview swap');
+    assert.ok(env4.doc.getElementById('thread-tail'));
+    assert.strictEqual(pushCount, 3);
+
+    const widgetNav = turbo4.navigate('https://spring-plus.net/thread.php?fid-80.html', { pushHistory: true });
+    await new Promise((r) => setTimeout(r, 100));
+    assert.ok(fetched4.some((u) => u.includes('data/w.php?x=1')), 'body script is warmed as soon as its tag streams in, before the download finishes');
+    await widgetNav;
+    assert.strictEqual(fetched4.filter((u) => u.includes('data/w.php')).length, 1, 'streamed warm-up is deduped (fetched once)');
+
+    log4.length = 0;
+    const uNav = turbo4.navigate('https://spring-plus.net/u.php?action-favor.html', { pushHistory: true });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.ok(log4.includes('afterSwap:true'), 'read-only u.php pages also preview on a tail stall');
+    await uNav;
+    log4.length = 0;
+    await turbo4.navigate('https://spring-plus.net/profile.php?action-modify.html', { pushHistory: true });
+    assert.ok(log4.includes('afterSwap:false') && !log4.includes('afterSwap:true'), 'form pages (profile.php) never preview, so input typed into a preview cannot be wiped');
+
+    await new Promise((r) => setTimeout(r, 30));
+    const navLine = (fid) => perfLogs4.find((l) => l.startsWith('[SP perf] nav /thread.php?fid-' + fid + '.html')) || '';
+    assert.ok(/preview=\d+ms\/\d+KB/.test(navLine(77)), 'debug trace notes when/how much the preview showed (got: ' + navLine(77) + ')');
+    assert.ok(/stream=\d{1,2}:\d+K,\d{3}:\d+K/.test(navLine(77)), 'debug trace notes the burst timeline (ms since headers : cumulative KB) (got: ' + navLine(77) + ')');
+    assert.ok(/preview=skip\(ready@\d+ms\)/.test(navLine(79)), 'debug trace explains a skipped preview (got: ' + navLine(79) + ')');
+
+    console.log('[PASS] Suite 7: Standalone decoupled TurboEngine (0 UI deps), customSwap, UiManager route-scoped components, style-sync skip / perf trace & progressive preview');
 }
 
 (async () => {

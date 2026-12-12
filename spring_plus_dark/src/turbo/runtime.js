@@ -1,9 +1,16 @@
 const CORE_LIB_SCRIPT_RE = /(?:^|\/)(?:core|pw_ajax|global|jquery|bootstrap|pw_common|upload|color_picker)[^/]*\.js(?:\?|$)/i;
 const PAGE_REPLAY_SCRIPT_RE = /(?:^|\/)(?:wind_c_editor|pw_lwd)[^/]*\.js(?:\?|$)/i;
 
+// 动态脚本（如首页 widget）文本与页面缓存同为 30s；静态 .js 长期缓存
+const SCRIPT_TTL_MS = 30000;
+const BODY_SCRIPT_SRC_RE = /<script\b[^>]*?\bsrc\s*=\s*["']?([^"'\s>]+)/gi;
+
 function createPhpwindRuntime() {
     const loadedExternalScripts = new Set();
-    const externalScriptCache = new Map();
+    const scriptTextCache = new Map(); // absUrl -> { text, ts, isStatic }
+    const scriptInflight = new Map();
+    let hydrateGen = 0;
+    let hydrateActive = false;
 
     function execMainWorldScript(code, allowEarly) {
         const target = document.body || (allowEarly ? (document.head || document.documentElement) : null);
@@ -54,24 +61,44 @@ function createPhpwindRuntime() {
         });
     }
 
-    async function fetchSameOriginScriptText(absUrl) {
-        const isStaticJs = /\.js(?:\?|$)/i.test(absUrl);
-        if (isStaticJs && externalScriptCache.has(absUrl)) {
-            return externalScriptCache.get(absUrl);
+    function fetchSameOriginScriptText(absUrl) {
+        const cached = scriptTextCache.get(absUrl);
+        if (cached && (cached.isStatic || Date.now() - cached.ts < SCRIPT_TTL_MS)) {
+            return Promise.resolve(cached.text);
         }
-        const resp = await fetch(absUrl, { method: 'GET', credentials: 'same-origin' });
-        if (!resp.ok) throw new Error('HTTP ' + resp.status);
-        const ct = resp.headers.get('content-type') || '';
-        const buf = await resp.arrayBuffer();
-        const text = decodeHtmlBuffer(buf, ct);
-        if (isStaticJs && text) {
-            if (externalScriptCache.size >= 30) {
-                const oldest = externalScriptCache.keys().next().value;
-                if (oldest) externalScriptCache.delete(oldest);
+        if (scriptInflight.has(absUrl)) return scriptInflight.get(absUrl);
+        const isStatic = /\.js(?:\?|$)/i.test(absUrl);
+        const p = fetch(absUrl, { method: 'GET', credentials: 'same-origin' }).then(async (resp) => {
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const ct = resp.headers.get('content-type') || '';
+            const text = decodeHtmlBuffer(await resp.arrayBuffer(), ct);
+            if (text) {
+                if (scriptTextCache.has(absUrl)) scriptTextCache.delete(absUrl);
+                else if (scriptTextCache.size >= 40) scriptTextCache.delete(scriptTextCache.keys().next().value);
+                scriptTextCache.set(absUrl, { text, ts: Date.now(), isStatic });
             }
-            externalScriptCache.set(absUrl, text);
+            return text;
+        }).finally(() => scriptInflight.delete(absUrl));
+        scriptInflight.set(absUrl, p);
+        return p;
+    }
+
+    // 预取到页面 HTML 后立即并发拉取其 body 内需重放的同源脚本，点击时多半已就绪。
+    // fromIndex：流式预热时从上次扫描处继续；返回已扫描到的位置（尚未见到 <body 时为 0）
+    function warmPageScripts(html, baseUrl, fromIndex) {
+        const bodyAt = html ? html.search(/<body\b/i) : -1;
+        if (bodyAt < 0) return 0;
+        const re = new RegExp(BODY_SCRIPT_SRC_RE.source, 'gi');
+        re.lastIndex = Math.max(bodyAt, fromIndex || 0);
+        let m;
+        while ((m = re.exec(html))) {
+            let abs = '';
+            try { abs = new URL(m[1].replace(/&amp;/gi, '&'), baseUrl).href; } catch (_) { continue; }
+            if (!abs.startsWith(window.location.origin)) continue;
+            if (CORE_LIB_SCRIPT_RE.test(abs) && !PAGE_REPLAY_SCRIPT_RE.test(abs)) continue;
+            fetchSameOriginScriptText(abs).catch(() => {});
         }
-        return text;
+        return html.length;
     }
 
     function recordInitialResources(isOwnedStyle) {
@@ -94,23 +121,40 @@ function createPhpwindRuntime() {
         }
     }
 
+    // 返回 Promise<boolean>：站点样式是否变化
     function syncHeadStylesheets(nextDoc, baseUrl) {
-        if (!document.head) return Promise.resolve();
-        const oldSiteStyles = document.querySelectorAll('style[data-sp-site-style="1"]');
-        for (let i = 0; i < oldSiteStyles.length; i++) oldSiteStyles[i].remove();
+        if (!document.head) return Promise.resolve(true);
 
         // 同时收集 nextDoc 中 <head> 与 <body> 内的所有 <style>（如 profile.php/message.php 的内嵌样式）
         // 在替换 <body> 之前统一挂载到 <head>，确保 UI 主题可先重编样式表再上屏
         const nextStyles = Array.from(nextDoc.querySelectorAll('style'));
+        const nextTexts = [];
         for (let i = 0; i < nextStyles.length; i++) {
-            const st = document.createElement('style');
-            st.type = 'text/css';
-            st.setAttribute('data-sp-site-style', '1');
-            st.textContent = nextStyles[i].textContent;
-            document.head.appendChild(st);
+            nextTexts.push(nextStyles[i].textContent || '');
             if (nextDoc.body && nextStyles[i].parentNode && nextStyles[i].parentNode !== nextDoc.head) {
                 nextStyles[i].remove();
             }
+        }
+
+        // 保留 <head> 中文本相同的最长公共前缀，只替换差异尾部
+        const oldSiteStyles = Array.from(document.querySelectorAll('style[data-sp-site-style="1"]'));
+        let keep = 0;
+        while (
+            keep < oldSiteStyles.length &&
+            keep < nextTexts.length &&
+            oldSiteStyles[keep].parentNode === document.head &&
+            oldSiteStyles[keep].textContent === nextTexts[keep]
+        ) {
+            keep++;
+        }
+        let changed = keep !== oldSiteStyles.length || keep !== nextTexts.length;
+        for (let i = keep; i < oldSiteStyles.length; i++) oldSiteStyles[i].remove();
+        for (let i = keep; i < nextTexts.length; i++) {
+            const st = document.createElement('style');
+            st.type = 'text/css';
+            st.setAttribute('data-sp-site-style', '1');
+            st.textContent = nextTexts[i];
+            document.head.appendChild(st);
         }
 
         const curLinks = Array.from(document.head.querySelectorAll('link[data-sp-site-link="1"]'));
@@ -131,6 +175,7 @@ function createPhpwindRuntime() {
             try { absHref = new URL(rawHref, baseUrl).href; } catch (_) { continue; }
             keepHrefs.add(absHref);
             if (curMap.has(absHref)) continue;
+            changed = true;
             const linkEl = document.createElement('link');
             linkEl.rel = 'stylesheet';
             linkEl.href = absHref;
@@ -145,10 +190,13 @@ function createPhpwindRuntime() {
             document.head.appendChild(linkEl);
         }
         curMap.forEach((el, href) => {
-            if (!keepHrefs.has(href)) el.remove();
+            if (!keepHrefs.has(href)) {
+                el.remove();
+                changed = true;
+            }
         });
 
-        return pendingLoads.length ? Promise.all(pendingLoads).then(() => {}) : Promise.resolve();
+        return pendingLoads.length ? Promise.all(pendingLoads).then(() => changed) : Promise.resolve(changed);
     }
 
     function resetRuntimeState() {
@@ -263,12 +311,13 @@ function createPhpwindRuntime() {
         })();`);
     }
 
-    function flushMainWorldHydrationHooks() {
+    // runQueue=false：仅还原 addEventListener 并丢弃队列（作废旧页重放时）
+    function flushMainWorldHydrationHooks(runQueue) {
         execMainWorldScript(`(function(){
             if (window.__spOrigDocAdd) { document.addEventListener = window.__spOrigDocAdd; window.__spOrigDocAdd = null; }
             if (window.__spOrigWinAdd) { window.addEventListener = window.__spOrigWinAdd; window.__spOrigWinAdd = null; }
             var q = window.__spReadyQ || [];
-            window.__spReadyQ = [];
+            window.__spReadyQ = [];${runQueue ? '' : '\n            return;'}
             if (typeof window.onload === 'function' && window.onload !== window.__spPrevOnload) q.push(window.onload);
             for (var i = 0; i < q.length; i++) {
                 try { q[i].call(window); } catch (_) {}
@@ -327,13 +376,34 @@ function createPhpwindRuntime() {
         return nextScripts;
     }
 
-    async function hydratePageScripts(scriptItems, baseUrl) {
+    // 新页 DOM 上屏前调用：作废仍在等待网络的旧页重放，防止其脚本跑进新页、清掉新页槽位
+    function cancelHydration() {
+        hydrateGen++;
+        if (hydrateActive) {
+            hydrateActive = false;
+            flushMainWorldHydrationHooks(false);
+        }
+    }
+
+    // stats 仅性能埋点时传入
+    async function hydratePageScripts(scriptItems, baseUrl, stats) {
         if (!scriptItems || !scriptItems.length) return;
+        const gen = ++hydrateGen;
+        const st = stats || null;
+        const timedWait = async (promise, label) => {
+            if (!st) return promise;
+            const t = perfNow();
+            const result = await promise;
+            const ms = perfNow() - t;
+            st.waitMs += ms;
+            if (ms > st.slowMs) { st.slowMs = ms; st.slowSrc = label; }
+            return result;
+        };
+        hydrateActive = true;
         installMainWorldHydrationHooks();
 
         // 并发预拉取 body 内同源内容脚本（及 post.php 编辑器等需按页重跑的脚本），执行仍严格保持原文档顺序
         const bodyScriptPromises = new Map();
-        const inflightStaticByUrl = new Map();
         for (let i = 0; i < scriptItems.length; i++) {
             const item = scriptItems[i];
             if (!item.src) continue;
@@ -342,16 +412,10 @@ function createPhpwindRuntime() {
             if (!abs.startsWith(window.location.origin)) continue;
             const mustReplay = PAGE_REPLAY_SCRIPT_RE.test(abs);
             if (!mustReplay && (!item.inBody || CORE_LIB_SCRIPT_RE.test(abs))) continue;
-            const isStaticJs = /\.js(?:\?|$)/i.test(abs);
-            let p = isStaticJs ? inflightStaticByUrl.get(abs) : null;
-            if (!p) {
-                p = fetchSameOriginScriptText(abs).then(
-                    (text) => ({ ok: true, text }),
-                    () => ({ ok: false, text: '' })
-                );
-                if (isStaticJs) inflightStaticByUrl.set(abs, p);
-            }
-            bodyScriptPromises.set(i, p);
+            bodyScriptPromises.set(i, fetchSameOriginScriptText(abs).then(
+                (text) => ({ ok: true, text }),
+                () => ({ ok: false, text: '' })
+            ));
         }
 
         try {
@@ -362,34 +426,37 @@ function createPhpwindRuntime() {
                     try { abs = new URL(item.src, baseUrl).href; } catch (_) { continue; }
                     if (!abs.startsWith(window.location.origin)) continue;
 
-                    const mustReplay = PAGE_REPLAY_SCRIPT_RE.test(abs);
-                    const isCoreLib = !mustReplay && (!item.inBody || CORE_LIB_SCRIPT_RE.test(abs));
-                    if (isCoreLib) {
+                    if (!bodyScriptPromises.has(i)) {
                         if (loadedExternalScripts.has(abs)) continue;
                         loadedExternalScripts.add(abs);
-                        await loadExternalScriptOnce(abs);
+                        await timedWait(loadExternalScriptOnce(abs), abs);
+                        if (gen !== hydrateGen) return;
+                        if (st) st.loaded++;
                     } else {
-                        const prefetched = bodyScriptPromises.has(i)
-                            ? await bodyScriptPromises.get(i)
-                            : await fetchSameOriginScriptText(abs).then(
-                                (text) => ({ ok: true, text }),
-                                () => ({ ok: false, text: '' })
-                            );
+                        const prefetched = await timedWait(bodyScriptPromises.get(i), abs);
+                        if (gen !== hydrateGen) return;
                         if (prefetched.ok) {
                             runInlineCodeInSlot(prefetched.text, item.inBody ? item.idx : -1);
+                            if (st) st.replayed++;
                         } else if (!loadedExternalScripts.has(abs)) {
                             loadedExternalScripts.add(abs);
-                            await loadExternalScriptOnce(abs);
+                            await timedWait(loadExternalScriptOnce(abs), abs);
+                            if (gen !== hydrateGen) return;
+                            if (st) st.loaded++;
                         }
                     }
                 } else if (item.code) {
                     runInlineCodeInSlot(item.code, item.inBody ? item.idx : -1);
+                    if (st) st.inline++;
                 }
             }
         } finally {
-            flushMainWorldHydrationHooks();
-            const leftoverSlots = document.querySelectorAll('span[data-sp-script-slot]');
-            for (let i = 0; i < leftoverSlots.length; i++) leftoverSlots[i].remove();
+            if (gen === hydrateGen) {
+                hydrateActive = false;
+                flushMainWorldHydrationHooks(true);
+                const leftoverSlots = document.querySelectorAll('span[data-sp-script-slot]');
+                for (let i = 0; i < leftoverSlots.length; i++) leftoverSlots[i].remove();
+            }
         }
     }
 
@@ -399,6 +466,8 @@ function createPhpwindRuntime() {
         syncHeadStylesheets,
         resetRuntimeState,
         extractScriptsWithSlots,
-        hydratePageScripts
+        cancelHydration,
+        hydratePageScripts,
+        warmPageScripts
     };
 }

@@ -55,6 +55,9 @@ function createDarkTheme(options) {
     let mainStyleEl = null;
     let autoStyleEl = null;
     let iframeHookBound = false;
+    // 已适配节点（adoptNode 后身份不变），afterHydrate 复扫时跳过
+    let adaptedInline = new WeakSet();
+    let lastCompiledSheetCount = -1;
 
     function applyCollapseRootState(route) {
         const root = document.documentElement;
@@ -120,7 +123,16 @@ function createDarkTheme(options) {
     function scanInlineNodesIn(root) {
         if (!store.isDarkEffective() || !root || !root.querySelectorAll) return;
         const list = root.querySelectorAll(INLINE_SELECTOR);
-        for (let i = 0; i < list.length; i++) adaptInlineElement(list[i]);
+        for (let i = 0; i < list.length; i++) {
+            const el = list[i];
+            if (adaptedInline.has(el)) continue;
+            adaptedInline.add(el);
+            adaptInlineElement(el);
+        }
+    }
+
+    function getSheetCount() {
+        return document.styleSheets ? document.styleSheets.length : 0;
     }
 
     function syncSingleIframe(iframe) {
@@ -173,8 +185,12 @@ function createDarkTheme(options) {
                 }, false);
             }
         },
-        onHeadStylesSynced() {
+        onHeadStylesSynced(ctx) {
+            // 站点样式未变且表数量一致时跳过重编
+            const sheetCount = getSheetCount();
+            if (ctx && ctx.stylesChanged === false && sheetCount === lastCompiledSheetCount) return;
             recompileSiteStylesheets(autoStyleEl);
+            lastCompiledSheetCount = sheetCount;
         },
         transformIncoming(ctx) {
             if (store.isDarkEffective()) scanInlineNodesIn(ctx.body);
@@ -189,6 +205,7 @@ function createDarkTheme(options) {
             applyRoot(ctx.route);
             ensureStyleInjectedOnce();
             adaptSameOriginIframes();
+            adaptedInline = new WeakSet();
             if (store.isDarkEffective() && document.body) scanInlineNodesIn(document.body);
         }
     };

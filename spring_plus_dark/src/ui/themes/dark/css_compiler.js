@@ -106,18 +106,53 @@ function compileCssRules(ruleList, out) {
     }
 }
 
+// 按样式表内容缓存编译结果
+const COMPILED_SHEET_CACHE_MAX = 40;
+const compiledSheetCache = new Map();
+let lastAutoCssText = null;
+
+function getSheetCacheKey(sheet, ruleCount) {
+    const owner = sheet.ownerNode;
+    if (!owner) return '';
+    if (owner.tagName === 'STYLE') {
+        const text = owner.textContent || '';
+        return text ? `s${ruleCount}:${text}` : '';
+    }
+    return sheet.href ? `l${ruleCount}:${sheet.href}` : '';
+}
+
+function compileSheetCached(sheet) {
+    const rules = sheet.cssRules;
+    if (!rules || !rules.length) return '';
+    const key = getSheetCacheKey(sheet, rules.length);
+    if (key && compiledSheetCache.has(key)) return compiledSheetCache.get(key);
+    const out = [];
+    compileCssRules(rules, out);
+    const css = out.join('\n');
+    if (key) {
+        if (compiledSheetCache.size >= COMPILED_SHEET_CACHE_MAX) {
+            const oldest = compiledSheetCache.keys().next().value;
+            compiledSheetCache.delete(oldest);
+        }
+        compiledSheetCache.set(key, css);
+    }
+    return css;
+}
+
 function recompileSiteStylesheets(autoStyleEl) {
     if (!document.styleSheets || !autoStyleEl) return;
-    const out = [];
+    const parts = [];
     for (let i = 0; i < document.styleSheets.length; i++) {
         const sheet = document.styleSheets[i];
         const owner = sheet.ownerNode;
         if (owner && (owner.id === STYLE_ID || owner.id === AUTO_STYLE_ID || (owner.getAttribute && owner.getAttribute('data-sp-ui-style') === '1'))) continue;
         try {
-            if (sheet.cssRules && sheet.cssRules.length) {
-                compileCssRules(sheet.cssRules, out);
-            }
+            const css = compileSheetCached(sheet);
+            if (css) parts.push(css);
         } catch (_) { /* cross-origin */ }
     }
-    autoStyleEl.textContent = out.join('\n');
+    const next = parts.join('\n');
+    if (next === lastAutoCssText && autoStyleEl.textContent === next) return;
+    lastAutoCssText = next;
+    autoStyleEl.textContent = next;
 }

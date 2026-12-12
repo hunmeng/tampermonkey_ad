@@ -12,7 +12,8 @@ const outFile = path.join(rootDir, 'spring_plus_dark.js');
 // 第 1 层：基础设施内核（与 UI 主题完全无关）
 const CORE_MODULES = [
     'core/router.js',
-    'core/storage.js'
+    'core/storage.js',
+    'core/perf.js'
 ];
 
 // 第 2 层：独立响应式 Turbo 引擎（可脱离任何 UI 主题独立运行，通过插件钩子对接任意 UI）

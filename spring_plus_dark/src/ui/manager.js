@@ -113,23 +113,36 @@ function createUiManager(options) {
     }
 
     function bootStart() {
+        const trace = createPerfTrace('boot (document-start)');
         const ctx = makeCtx();
         if (turbo && typeof turbo.bootStart === 'function') turbo.bootStart();
         if (theme && typeof theme.bootStart === 'function') theme.bootStart(ctx);
+        trace.lap('theme');
         for (let i = 0; i < components.length; i++) {
             const comp = components[i];
             if (typeof comp.bindGlobal === 'function') comp.bindGlobal(ctx);
             if (typeof comp.bootStart === 'function') comp.bootStart(ctx);
         }
+        trace.lap('components');
+        trace.end();
     }
 
     function mountInitial() {
         const ctx = makeCtx({ isInitial: true });
+        const trace = createPerfTrace(`initial ${ctx.route.name}`);
+        if (trace.enabled) trace.note('startedAt', `${Math.round(perfNow())}ms`);
         if (turbo && typeof turbo.start === 'function') turbo.start();
+        trace.lap('turboStart');
         if (theme && typeof theme.onHeadStylesSynced === 'function') theme.onHeadStylesSynced(ctx);
+        trace.lap('compileCss');
         runTransform(ctx);
+        trace.lap('transform');
         runMount(ctx);
+        trace.lap('mount');
         runAfterHydrate(ctx);
+        trace.lap('afterHydrate');
+        trace.markPaint();
+        trace.end();
     }
 
     function syncAll() {

@@ -28,6 +28,7 @@
 |---|---|
 | `src/core/router.js` | 纯 URL 路由解析：`parseRoute(url)` -> `{ url, pathname, search, hash, name, fid, layout, pathAttr }` |
 | `src/core/storage.js` | 通用持久化封装 `readStoreValue()` / `writeStoreValue()`（`GM_getValue` + `localStorage` 兜底） |
+| `src/core/perf.js` | 可选性能埋点 `createPerfTrace()`：站点控制台执行 `localStorage.spTurboDebug = '1'` 后，每次切页 / 首屏输出一行 `[SP perf]` 分段耗时；关闭时为空操作 |
 
 ### 第 2 层：`src/turbo/` — 独立响应式 Turbo 引擎（零 UI 依赖）
 
@@ -76,14 +77,14 @@
 
 - `isOwnedStyle(styleEl)`：声明 UI 自有 `<style>`（或直接给 `<style>` 加 `data-sp-ui-style="1"`），Turbo 切页时绝不清理。
 - `getPersistentNodes()`：返回需在 `document.body.replaceChildren` 中保活的常驻 DOM 节点数组（悬浮球、进度条、自定义侧栏/顶栏等）。
-- `onProgress(pct)`：接收加载进度（`0 / 35 / 70 / 85 / 90 / 100`）。
+- `onProgress(pct)`：接收加载进度（`0 / 35 / 70 / 85 / 90 / 100`）；`100` 在新内容上屏时即发出，脚本重放（如首页 widget）在其后继续。
 - `onBeforeSwap(ctx)`：替换 DOM 前卸载旧页组件、关闭浮层。
 - `onRouteChange(ctx)`：路由已更新、`<body>` 尚未替换前同步更新 `<html>` 属性/主题 token（0ms 无闪）。
-- `onHeadStylesSynced(ctx)`：`<head>` 与 `<body>` 内嵌站点样式同步完毕后触发（用于重编或接管样式）。
+- `onHeadStylesSynced(ctx)`：`<head>` 与 `<body>` 内嵌站点样式同步完毕后触发（用于重编或接管样式）。`ctx.stylesChanged === false` 表示站点样式与上一页完全相同（`<style>` 节点原样保留），UI 可跳过重编。
 - `onTransformIncoming(ctx)`：对仍在内存中的 `ctx.nextDoc.body` 做预处理（零回流、上屏即最终态）。
 - `customSwap(ctx)`：**按路由接管逃生舱**——返回 `true` 可完全接管该路由的页面渲染（如自绘组件树），返回 `false` 则自动回落到 `defaultSwap()`（原生 PHPWind DOM 原子替换 + 脚本重放）。
-- `onAfterSwap(ctx)`：新 `<body>` 上屏且 PHPWind 运行时复位后挂载交互组件。
-- `onAfterHydrate(ctx)`：站点内联/缓存脚本与 `window.onload` 重放完毕后执行后处理。
+- `onAfterSwap(ctx)`：新 `<body>` 上屏且 PHPWind 运行时复位后挂载交互组件。**渐进上屏**时同一次导航会先以 `ctx.isPreview === true` 调用一次（只含已下载的部分 HTML、不重放脚本），下载完成后再以 `isPreview === false` 走完整流程，组件需支持重复挂载。
+- `onAfterHydrate(ctx)`：站点内联/缓存脚本与 `window.onload` 重放完毕后执行后处理（预览阶段不触发）。
 
 ### 3.2 UI 组件契约（`createUiManager`）
 
@@ -137,6 +138,8 @@
    - `read.php` 上下主题走 `job.php?action-previous-...`，支持 302 与 `<meta refresh>` 链式跟随（上限 2 跳）；购买按钮 `buytopic` 在捕获阶段拦截并原地保留 `scrollY` 解锁。
    - **PHPWind 全局单例重挂**：`resetRuntimeState()` 必须在替换 `<body>` 后将 `window.read.menu` 清空隐藏并**插回 `document.body.firstChild`**（否则 `post.js` `getObj('showface')` 会命中隐藏 `#menu_face`），同时置空 `ajax.request = null`、`ajax.last = 0`、清理 `WYSIWYD`/`editor` 并重置 `newAtt.aid = 0`、`color_picker_div = false`。
    - `post.php` GET 页已纳入 Turbo（排除 `step=2`、`action=del`，表单原生提交）；`PAGE_REPLAY_SCRIPT_RE` 确保 `wind_c_editor.js` 每次进入 `post.php` 从缓存重跑，离开到 `read.php` 时不污染快速发帖。
+   - **渐进上屏（`createPreviewer`）**：`cache.fetchPageHtml` 流式读取响应体并在 Promise 上挂 `progress`；`index/thread/read/search` 与只读的 `u.php` 页（表单页 profile/message/post 不预览，防止预览期间的输入被冲掉）在响应头到达 `PREVIEW_DELAY_MS`（100ms）后仍未下载完、且 `#main` 之后已到达 ≥ `PREVIEW_MIN_MAIN_CHARS` 字符时，再等 `PREVIEW_GRACE_MS`（40ms，数据常成批到达，期间下载完成就跳过预览）后，先用截至最后一个 `>` 的部分 HTML 预览上屏一次（推入历史、进度停在 90），下载完成后最终替换（不再推历史；预览期间用户滚动过则保留位置）。meta refresh 跳转页不预览。控制台 `localStorage.spTurboStream = '0'` 可关闭以对比。下载过程中 `warmScriptsWhileStreaming()` 按已到达的 HTML 增量预热 body 内同源脚本（首页 widget 不必等整页下完才开始请求）。
+   - **脚本重放可被作废**：`swapDocumentFromHtml` 在替换 DOM 前调用 `runtime.cancelHydration()`，仍在等网络的旧页重放不会在新页执行、也不会清理新页的 `data-sp-script-slot`。body 内动态脚本（首页 widget 的 `.php`）按 30s 缓存，悬停预取到 HTML 后由 `warmPageScripts()` 提前拉取。
    - `search.php` 搜索表单在 `submit` 阶段由 `submitSearchForm()` 接管（支持 `GET`/`POST`）；其他表单一律原生放行并清空预加载缓存。
 7. **样式权重顺序注意点**：
    - `buildMainCss()` 拼接顺序为 `base -> pages -> components`，因此 `components.js` 中基础 `input` 必须使用 `:where(:not(...))` 降低权重，且 `.input` 必须排除 `[data-sp-title-wrap="1"]`，避免覆盖 `pages.js` 中 `post.php` 标题输入框与 `:focus` 样式。

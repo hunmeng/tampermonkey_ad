@@ -115,6 +115,84 @@
     }
 
     // ==========================================
+    // [module] core/perf.js
+    // ==========================================
+    // 性能埋点：控制台执行 localStorage.spTurboDebug = '1' 开启；关闭时为空操作
+    const PERF_DEBUG_KEY = 'spTurboDebug';
+
+    const NOOP_PERF_TRACE = {
+        enabled: false,
+        lap() {},
+        note() {},
+        markPaint() {},
+        end() {}
+    };
+
+    function isPerfDebugOn() {
+        try {
+            return Boolean(window.localStorage && window.localStorage.getItem(PERF_DEBUG_KEY) === '1');
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function perfNow() {
+        if (typeof performance !== 'undefined' && performance && typeof performance.now === 'function') {
+            return performance.now();
+        }
+        return Date.now();
+    }
+
+    // lap 分段计时，markPaint 记录首次上屏（rAF 后的下一个任务），end 输出一行日志
+    function createPerfTrace(label) {
+        if (!isPerfDebugOn()) return NOOP_PERF_TRACE;
+        const t0 = perfNow();
+        let last = t0;
+        let ended = false;
+        let paintPromise = null;
+        const laps = [];
+        const notes = [];
+
+        return {
+            enabled: true,
+            lap(name) {
+                const now = perfNow();
+                laps.push(`${name} ${Math.round(now - last)}`);
+                last = now;
+            },
+            note(key, value) {
+                notes.push(`${key}=${value}`);
+            },
+            markPaint() {
+                if (paintPromise) return;
+                paintPromise = new Promise((resolve) => {
+                    const done = () => {
+                        notes.push(`firstPaint=${Math.round(perfNow() - t0)}ms`);
+                        resolve();
+                    };
+                    const hidden = typeof document !== 'undefined' && document.hidden;
+                    if (typeof requestAnimationFrame !== 'function' || hidden) {
+                        done();
+                        return;
+                    }
+                    requestAnimationFrame(() => setTimeout(done, 0));
+                });
+            },
+            end() {
+                if (ended) return;
+                ended = true;
+                const total = Math.round(perfNow() - t0);
+                const print = () => {
+                    const tail = notes.length ? ` | ${notes.join(' ')}` : '';
+                    console.log(`[SP perf] ${label} total ${total}ms | ${laps.join(' | ')}${tail}`);
+                };
+                if (paintPromise) paintPromise.then(print);
+                else print();
+            }
+        };
+    }
+
+    // ==========================================
     // [module] turbo/rules.js
     // ==========================================
     const TURBO_ALLOWED_RE = /^\/($|(index|thread|read|post|u|notice|search|profile|message|plugin|hack|faq|sort|cate|member)\.php)/i;
@@ -136,6 +214,33 @@
             return false;
         }
         return TURBO_ALLOWED_RE.test(urlObj.pathname);
+    }
+
+    // 悬停预取不请求有副作用的页面（message.php 打开即标记已读）
+    const HOVER_PREFETCH_UNSAFE_RE = /^\/message\.php$/i;
+    const HOVER_PREFETCH_MAX_INFLIGHT = 2;
+
+    // 渐进上屏：仅大页面；已到达内容含 #main 且其后够多，响应头到达后再等一小段仍未下完时先显示
+    // u.php 为只读个人页（实测偶发尾部停顿：主体已到、最后几 KB 卡 0.7s）；
+    // profile/message/post 等表单页不预览，避免预览期间的输入被最终替换冲掉
+    const PREVIEW_ROUTES = ['index', 'thread', 'read', 'search', 'u'];
+    const PREVIEW_MIN_MAIN_CHARS = 8000;
+    const PREVIEW_DELAY_MS = 100;
+    // 数据常成批到达：条件满足后再等这么久，期间下载完成就跳过预览，免得白做一次替换
+    const PREVIEW_GRACE_MS = 40;
+    const PREVIEW_MAIN_RE = /\bid\s*=\s*["']?main["'\s>]/i;
+
+    // localStorage.spTurboStream = '0' 关闭渐进上屏（对比用）
+    function isProgressiveEnabled() {
+        try {
+            return !(window.localStorage && window.localStorage.getItem('spTurboStream') === '0');
+        } catch (_) {
+            return true;
+        }
+    }
+
+    function isHoverPrefetchSafeUrl(urlObj) {
+        return Boolean(urlObj) && !HOVER_PREFETCH_UNSAFE_RE.test(urlObj.pathname);
     }
 
     function isIndexSummaryWidgetAnchor(anchor, route) {
@@ -282,26 +387,97 @@
     // ==========================================
     // [module] turbo/cache.js
     // ==========================================
+    function makeTextDecoder(charset) {
+        try {
+            return new TextDecoder(String(charset || 'utf-8').toLowerCase());
+        } catch (_) {
+            return new TextDecoder('utf-8');
+        }
+    }
+
+    // 流式读取 HTML：边下载边解码，每到一块就回调 onText(已到达全文)，供渐进上屏使用。
+    // 不支持 ReadableStream 时退回一次性 arrayBuffer 解码（与 decodeHtmlBuffer 行为一致）
+    async function readHtmlStream(resp, contentType, onText) {
+        const body = resp.body;
+        if (!body || typeof body.getReader !== 'function' || typeof TextDecoder !== 'function') {
+            return decodeHtmlBuffer(await resp.arrayBuffer(), contentType);
+        }
+        const reader = body.getReader();
+        const ctMatch = (contentType || '').match(/charset\s*=\s*([^\s;]+)/i);
+        let decoder = ctMatch ? makeTextDecoder(ctMatch[1].replace(/['"]/g, '')) : null;
+        const pending = [];
+        let pendingLen = 0;
+        let text = '';
+        // 响应头未声明字符集时，先攒够 1500 字节嗅探 <meta charset>（GBK 站点）
+        const flushPending = () => {
+            const all = new Uint8Array(pendingLen);
+            let off = 0;
+            for (let i = 0; i < pending.length; i++) {
+                all.set(pending[i], off);
+                off += pending[i].length;
+            }
+            pending.length = 0;
+            pendingLen = 0;
+            if (!decoder) {
+                const head = new TextDecoder('utf-8').decode(all.subarray(0, 1500));
+                decoder = makeTextDecoder(/charset\s*=\s*["']?\s*(gbk|gb2312|gb18030)/i.test(head) ? 'gb18030' : 'utf-8');
+            }
+            return decoder.decode(all, { stream: true });
+        };
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (value && value.length) {
+                if (decoder) {
+                    text += decoder.decode(value, { stream: true });
+                } else {
+                    pending.push(value);
+                    pendingLen += value.length;
+                    if (pendingLen >= 1500) text += flushPending();
+                }
+                if (decoder && onText) onText(text);
+            }
+            if (done) break;
+        }
+        if (pendingLen) text += flushPending();
+        if (decoder) text += decoder.decode();
+        return text;
+    }
+
     function createPageCache(options) {
         const opts = options || {};
         const ttlMs = opts.ttlMs || 30000;
         const maxEntries = opts.maxEntries || 20;
         const requestHeader = opts.requestHeader || 'SP-Dark-Turbo';
-        const entries = new Map(); // url -> { html, finalUrl, ts }
+        const entries = new Map(); // url -> { html, finalUrl, ts, timing }
         const inflight = new Map(); // url -> Promise
 
         function set(urlKey, entry) {
-            if (entries.size >= maxEntries) {
+            if (entries.has(urlKey)) {
+                entries.delete(urlKey);
+            } else if (entries.size >= maxEntries) {
                 const oldestKey = entries.keys().next().value;
                 if (oldestKey) entries.delete(oldestKey);
             }
             entries.set(urlKey, entry);
         }
 
+        // 只认未过期条目，否则 has() 会让过期页跳过预取
+        function getFresh(urlKey) {
+            const cached = entries.get(urlKey);
+            if (!cached) return null;
+            if ((Date.now() - cached.ts) >= ttlMs) {
+                entries.delete(urlKey);
+                return null;
+            }
+            return cached;
+        }
+
+        // 返回的 Promise 上挂 progress：{ text, finalUrl, headersAt, subs }，
+        // 下载中每到一块数据就同步更新 text 并通知 subs（点击时接上进行中的预取也能拿到）
         function fetchPageHtml(urlStr, signal, bypassCache, hop = 0) {
             if (!bypassCache) {
-                const cached = entries.get(urlStr);
-                if (cached && (Date.now() - cached.ts) < ttlMs) {
+                const cached = getFresh(urlStr);
+                if (cached) {
                     return Promise.resolve(cached);
                 }
                 if (inflight.has(urlStr)) {
@@ -309,12 +485,17 @@
                 }
             }
 
+            // timing：start → headers（服务器响应）→ done（正文下载完），供性能埋点区分服务器与传输耗时
+            const timing = { start: perfNow(), headers: 0, done: 0 };
+            // bursts：[距响应头 ms, 累计字符]，相隔 ≥50ms 的数据算新一批（性能埋点看服务器在哪里停顿）
+            const progress = { text: '', finalUrl: '', headersAt: 0, subs: [], bursts: [], lastChunkAt: 0 };
             const p = fetch(urlStr, {
                 method: 'GET',
                 credentials: 'same-origin',
                 headers: { 'X-Requested-With': requestHeader },
                 signal
             }).then(async (resp) => {
+                timing.headers = perfNow();
                 if (!resp.ok) throw new Error('HTTP ' + resp.status);
                 const ct = resp.headers.get('content-type') || '';
                 if (ct && !/text\/html|application\/xhtml/i.test(ct)) throw new Error('Non-HTML');
@@ -325,8 +506,22 @@
                     if (!finalUrlObj.hash && origObj.hash) finalUrlObj.hash = origObj.hash;
                 } catch (_) { /* ignore */ }
                 if (!isTurboEligibleUrl(finalUrlObj)) throw new Error('Redirected out of scope');
-                const buf = await resp.arrayBuffer();
-                const html = decodeHtmlBuffer(buf, ct);
+                progress.finalUrl = finalUrlObj.href;
+                progress.headersAt = timing.headers;
+                const html = await readHtmlStream(resp, ct, (text) => {
+                    progress.text = text;
+                    const now = perfNow();
+                    const b = progress.bursts;
+                    if (!b.length || (now - progress.lastChunkAt >= 50 && b.length < 8)) b.push([now - timing.headers, text.length]);
+                    else b[b.length - 1][1] = text.length;
+                    progress.lastChunkAt = now;
+                    const subs = progress.subs.slice();
+                    for (let i = 0; i < subs.length; i++) {
+                        try { subs[i](); } catch (_) { /* subscriber errors must not break the download */ }
+                    }
+                });
+                progress.text = html;
+                timing.done = perfNow();
 
                 // 若 job.php?action-previous 等返回即时 meta refresh / JS 跳转，后台无闪跟随至目标页
                 const redir = extractHtmlRedirect(html, finalUrlObj.href);
@@ -336,21 +531,23 @@
                     return nextEntry;
                 }
 
-                const entry = { html, finalUrl: finalUrlObj.href, ts: Date.now() };
+                const entry = { html, finalUrl: finalUrlObj.href, ts: Date.now(), timing };
                 set(urlStr, entry);
                 if (entry.finalUrl !== urlStr) set(entry.finalUrl, entry);
                 return entry;
             }).finally(() => {
+                progress.subs.length = 0;
                 if (!signal) inflight.delete(urlStr);
             });
 
+            p.progress = progress;
             if (!signal) inflight.set(urlStr, p);
             return p;
         }
 
         return {
-            get: (url) => entries.get(url),
-            has: (url) => entries.has(url),
+            get: (url) => getFresh(url),
+            has: (url) => Boolean(getFresh(url)),
             isInflight: (url) => inflight.has(url),
             set,
             clear: () => entries.clear(),
@@ -364,9 +561,16 @@
     const CORE_LIB_SCRIPT_RE = /(?:^|\/)(?:core|pw_ajax|global|jquery|bootstrap|pw_common|upload|color_picker)[^/]*\.js(?:\?|$)/i;
     const PAGE_REPLAY_SCRIPT_RE = /(?:^|\/)(?:wind_c_editor|pw_lwd)[^/]*\.js(?:\?|$)/i;
 
+    // 动态脚本（如首页 widget）文本与页面缓存同为 30s；静态 .js 长期缓存
+    const SCRIPT_TTL_MS = 30000;
+    const BODY_SCRIPT_SRC_RE = /<script\b[^>]*?\bsrc\s*=\s*["']?([^"'\s>]+)/gi;
+
     function createPhpwindRuntime() {
         const loadedExternalScripts = new Set();
-        const externalScriptCache = new Map();
+        const scriptTextCache = new Map(); // absUrl -> { text, ts, isStatic }
+        const scriptInflight = new Map();
+        let hydrateGen = 0;
+        let hydrateActive = false;
 
         function execMainWorldScript(code, allowEarly) {
             const target = document.body || (allowEarly ? (document.head || document.documentElement) : null);
@@ -417,24 +621,44 @@
             });
         }
 
-        async function fetchSameOriginScriptText(absUrl) {
-            const isStaticJs = /\.js(?:\?|$)/i.test(absUrl);
-            if (isStaticJs && externalScriptCache.has(absUrl)) {
-                return externalScriptCache.get(absUrl);
+        function fetchSameOriginScriptText(absUrl) {
+            const cached = scriptTextCache.get(absUrl);
+            if (cached && (cached.isStatic || Date.now() - cached.ts < SCRIPT_TTL_MS)) {
+                return Promise.resolve(cached.text);
             }
-            const resp = await fetch(absUrl, { method: 'GET', credentials: 'same-origin' });
-            if (!resp.ok) throw new Error('HTTP ' + resp.status);
-            const ct = resp.headers.get('content-type') || '';
-            const buf = await resp.arrayBuffer();
-            const text = decodeHtmlBuffer(buf, ct);
-            if (isStaticJs && text) {
-                if (externalScriptCache.size >= 30) {
-                    const oldest = externalScriptCache.keys().next().value;
-                    if (oldest) externalScriptCache.delete(oldest);
+            if (scriptInflight.has(absUrl)) return scriptInflight.get(absUrl);
+            const isStatic = /\.js(?:\?|$)/i.test(absUrl);
+            const p = fetch(absUrl, { method: 'GET', credentials: 'same-origin' }).then(async (resp) => {
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                const ct = resp.headers.get('content-type') || '';
+                const text = decodeHtmlBuffer(await resp.arrayBuffer(), ct);
+                if (text) {
+                    if (scriptTextCache.has(absUrl)) scriptTextCache.delete(absUrl);
+                    else if (scriptTextCache.size >= 40) scriptTextCache.delete(scriptTextCache.keys().next().value);
+                    scriptTextCache.set(absUrl, { text, ts: Date.now(), isStatic });
                 }
-                externalScriptCache.set(absUrl, text);
+                return text;
+            }).finally(() => scriptInflight.delete(absUrl));
+            scriptInflight.set(absUrl, p);
+            return p;
+        }
+
+        // 预取到页面 HTML 后立即并发拉取其 body 内需重放的同源脚本，点击时多半已就绪。
+        // fromIndex：流式预热时从上次扫描处继续；返回已扫描到的位置（尚未见到 <body 时为 0）
+        function warmPageScripts(html, baseUrl, fromIndex) {
+            const bodyAt = html ? html.search(/<body\b/i) : -1;
+            if (bodyAt < 0) return 0;
+            const re = new RegExp(BODY_SCRIPT_SRC_RE.source, 'gi');
+            re.lastIndex = Math.max(bodyAt, fromIndex || 0);
+            let m;
+            while ((m = re.exec(html))) {
+                let abs = '';
+                try { abs = new URL(m[1].replace(/&amp;/gi, '&'), baseUrl).href; } catch (_) { continue; }
+                if (!abs.startsWith(window.location.origin)) continue;
+                if (CORE_LIB_SCRIPT_RE.test(abs) && !PAGE_REPLAY_SCRIPT_RE.test(abs)) continue;
+                fetchSameOriginScriptText(abs).catch(() => {});
             }
-            return text;
+            return html.length;
         }
 
         function recordInitialResources(isOwnedStyle) {
@@ -457,23 +681,40 @@
             }
         }
 
+        // 返回 Promise<boolean>：站点样式是否变化
         function syncHeadStylesheets(nextDoc, baseUrl) {
-            if (!document.head) return Promise.resolve();
-            const oldSiteStyles = document.querySelectorAll('style[data-sp-site-style="1"]');
-            for (let i = 0; i < oldSiteStyles.length; i++) oldSiteStyles[i].remove();
+            if (!document.head) return Promise.resolve(true);
 
             // 同时收集 nextDoc 中 <head> 与 <body> 内的所有 <style>（如 profile.php/message.php 的内嵌样式）
             // 在替换 <body> 之前统一挂载到 <head>，确保 UI 主题可先重编样式表再上屏
             const nextStyles = Array.from(nextDoc.querySelectorAll('style'));
+            const nextTexts = [];
             for (let i = 0; i < nextStyles.length; i++) {
-                const st = document.createElement('style');
-                st.type = 'text/css';
-                st.setAttribute('data-sp-site-style', '1');
-                st.textContent = nextStyles[i].textContent;
-                document.head.appendChild(st);
+                nextTexts.push(nextStyles[i].textContent || '');
                 if (nextDoc.body && nextStyles[i].parentNode && nextStyles[i].parentNode !== nextDoc.head) {
                     nextStyles[i].remove();
                 }
+            }
+
+            // 保留 <head> 中文本相同的最长公共前缀，只替换差异尾部
+            const oldSiteStyles = Array.from(document.querySelectorAll('style[data-sp-site-style="1"]'));
+            let keep = 0;
+            while (
+                keep < oldSiteStyles.length &&
+                keep < nextTexts.length &&
+                oldSiteStyles[keep].parentNode === document.head &&
+                oldSiteStyles[keep].textContent === nextTexts[keep]
+            ) {
+                keep++;
+            }
+            let changed = keep !== oldSiteStyles.length || keep !== nextTexts.length;
+            for (let i = keep; i < oldSiteStyles.length; i++) oldSiteStyles[i].remove();
+            for (let i = keep; i < nextTexts.length; i++) {
+                const st = document.createElement('style');
+                st.type = 'text/css';
+                st.setAttribute('data-sp-site-style', '1');
+                st.textContent = nextTexts[i];
+                document.head.appendChild(st);
             }
 
             const curLinks = Array.from(document.head.querySelectorAll('link[data-sp-site-link="1"]'));
@@ -494,6 +735,7 @@
                 try { absHref = new URL(rawHref, baseUrl).href; } catch (_) { continue; }
                 keepHrefs.add(absHref);
                 if (curMap.has(absHref)) continue;
+                changed = true;
                 const linkEl = document.createElement('link');
                 linkEl.rel = 'stylesheet';
                 linkEl.href = absHref;
@@ -508,10 +750,13 @@
                 document.head.appendChild(linkEl);
             }
             curMap.forEach((el, href) => {
-                if (!keepHrefs.has(href)) el.remove();
+                if (!keepHrefs.has(href)) {
+                    el.remove();
+                    changed = true;
+                }
             });
 
-            return pendingLoads.length ? Promise.all(pendingLoads).then(() => {}) : Promise.resolve();
+            return pendingLoads.length ? Promise.all(pendingLoads).then(() => changed) : Promise.resolve(changed);
         }
 
         function resetRuntimeState() {
@@ -626,12 +871,13 @@
             })();`);
         }
 
-        function flushMainWorldHydrationHooks() {
+        // runQueue=false：仅还原 addEventListener 并丢弃队列（作废旧页重放时）
+        function flushMainWorldHydrationHooks(runQueue) {
             execMainWorldScript(`(function(){
                 if (window.__spOrigDocAdd) { document.addEventListener = window.__spOrigDocAdd; window.__spOrigDocAdd = null; }
                 if (window.__spOrigWinAdd) { window.addEventListener = window.__spOrigWinAdd; window.__spOrigWinAdd = null; }
                 var q = window.__spReadyQ || [];
-                window.__spReadyQ = [];
+                window.__spReadyQ = [];${runQueue ? '' : '\n            return;'}
                 if (typeof window.onload === 'function' && window.onload !== window.__spPrevOnload) q.push(window.onload);
                 for (var i = 0; i < q.length; i++) {
                     try { q[i].call(window); } catch (_) {}
@@ -690,13 +936,34 @@
             return nextScripts;
         }
 
-        async function hydratePageScripts(scriptItems, baseUrl) {
+        // 新页 DOM 上屏前调用：作废仍在等待网络的旧页重放，防止其脚本跑进新页、清掉新页槽位
+        function cancelHydration() {
+            hydrateGen++;
+            if (hydrateActive) {
+                hydrateActive = false;
+                flushMainWorldHydrationHooks(false);
+            }
+        }
+
+        // stats 仅性能埋点时传入
+        async function hydratePageScripts(scriptItems, baseUrl, stats) {
             if (!scriptItems || !scriptItems.length) return;
+            const gen = ++hydrateGen;
+            const st = stats || null;
+            const timedWait = async (promise, label) => {
+                if (!st) return promise;
+                const t = perfNow();
+                const result = await promise;
+                const ms = perfNow() - t;
+                st.waitMs += ms;
+                if (ms > st.slowMs) { st.slowMs = ms; st.slowSrc = label; }
+                return result;
+            };
+            hydrateActive = true;
             installMainWorldHydrationHooks();
 
             // 并发预拉取 body 内同源内容脚本（及 post.php 编辑器等需按页重跑的脚本），执行仍严格保持原文档顺序
             const bodyScriptPromises = new Map();
-            const inflightStaticByUrl = new Map();
             for (let i = 0; i < scriptItems.length; i++) {
                 const item = scriptItems[i];
                 if (!item.src) continue;
@@ -705,16 +972,10 @@
                 if (!abs.startsWith(window.location.origin)) continue;
                 const mustReplay = PAGE_REPLAY_SCRIPT_RE.test(abs);
                 if (!mustReplay && (!item.inBody || CORE_LIB_SCRIPT_RE.test(abs))) continue;
-                const isStaticJs = /\.js(?:\?|$)/i.test(abs);
-                let p = isStaticJs ? inflightStaticByUrl.get(abs) : null;
-                if (!p) {
-                    p = fetchSameOriginScriptText(abs).then(
-                        (text) => ({ ok: true, text }),
-                        () => ({ ok: false, text: '' })
-                    );
-                    if (isStaticJs) inflightStaticByUrl.set(abs, p);
-                }
-                bodyScriptPromises.set(i, p);
+                bodyScriptPromises.set(i, fetchSameOriginScriptText(abs).then(
+                    (text) => ({ ok: true, text }),
+                    () => ({ ok: false, text: '' })
+                ));
             }
 
             try {
@@ -725,34 +986,37 @@
                         try { abs = new URL(item.src, baseUrl).href; } catch (_) { continue; }
                         if (!abs.startsWith(window.location.origin)) continue;
 
-                        const mustReplay = PAGE_REPLAY_SCRIPT_RE.test(abs);
-                        const isCoreLib = !mustReplay && (!item.inBody || CORE_LIB_SCRIPT_RE.test(abs));
-                        if (isCoreLib) {
+                        if (!bodyScriptPromises.has(i)) {
                             if (loadedExternalScripts.has(abs)) continue;
                             loadedExternalScripts.add(abs);
-                            await loadExternalScriptOnce(abs);
+                            await timedWait(loadExternalScriptOnce(abs), abs);
+                            if (gen !== hydrateGen) return;
+                            if (st) st.loaded++;
                         } else {
-                            const prefetched = bodyScriptPromises.has(i)
-                                ? await bodyScriptPromises.get(i)
-                                : await fetchSameOriginScriptText(abs).then(
-                                    (text) => ({ ok: true, text }),
-                                    () => ({ ok: false, text: '' })
-                                );
+                            const prefetched = await timedWait(bodyScriptPromises.get(i), abs);
+                            if (gen !== hydrateGen) return;
                             if (prefetched.ok) {
                                 runInlineCodeInSlot(prefetched.text, item.inBody ? item.idx : -1);
+                                if (st) st.replayed++;
                             } else if (!loadedExternalScripts.has(abs)) {
                                 loadedExternalScripts.add(abs);
-                                await loadExternalScriptOnce(abs);
+                                await timedWait(loadExternalScriptOnce(abs), abs);
+                                if (gen !== hydrateGen) return;
+                                if (st) st.loaded++;
                             }
                         }
                     } else if (item.code) {
                         runInlineCodeInSlot(item.code, item.inBody ? item.idx : -1);
+                        if (st) st.inline++;
                     }
                 }
             } finally {
-                flushMainWorldHydrationHooks();
-                const leftoverSlots = document.querySelectorAll('span[data-sp-script-slot]');
-                for (let i = 0; i < leftoverSlots.length; i++) leftoverSlots[i].remove();
+                if (gen === hydrateGen) {
+                    hydrateActive = false;
+                    flushMainWorldHydrationHooks(true);
+                    const leftoverSlots = document.querySelectorAll('span[data-sp-script-slot]');
+                    for (let i = 0; i < leftoverSlots.length; i++) leftoverSlots[i].remove();
+                }
             }
         }
 
@@ -762,7 +1026,9 @@
             syncHeadStylesheets,
             resetRuntimeState,
             extractScriptsWithSlots,
-            hydratePageScripts
+            cancelHydration,
+            hydratePageScripts,
+            warmPageScripts
         };
     }
 
@@ -795,6 +1061,7 @@
         let metaRefreshTimer = null;
         let hoverTimer = null;
         let hoverHref = '';
+        let hoverPrefetchInflight = 0;
         let started = false;
 
         function isOwnedStyle(styleEl) {
@@ -829,22 +1096,32 @@
             return out;
         }
 
-        async function swapDocumentFromHtml(html, finalUrl, pushHistory, restoreScrollY) {
+        // isPreview：渐进上屏的预览（仅用已到达的部分 HTML 上屏 + 挂载组件，不重放脚本），返回是否已上屏
+        async function swapDocumentFromHtml(html, finalUrl, pushHistory, restoreScrollY, perfTrace, isPreview) {
+            const outer = perfTrace || NOOP_PERF_TRACE;
+            const trace = isPreview ? Object.assign({}, NOOP_PERF_TRACE, { markPaint: () => outer.markPaint() }) : outer;
             clearTimeout(metaRefreshTimer);
             metaRefreshTimer = null;
+            // 先于任何 DOM 改动读取：scrollY 会强制同步布局
+            const prevScrollY = window.scrollY || 0;
 
             const parser = new DOMParser();
             const nextDoc = parser.parseFromString(html, 'text/html');
             const pendingRedir = extractHtmlRedirect(html, finalUrl);
+            trace.lap('parse');
             if (
                 !nextDoc ||
                 !nextDoc.body ||
                 (!nextDoc.getElementById('wrapA') && !nextDoc.getElementById('main')) ||
                 (pendingRedir && !isTurboEligibleUrl(pendingRedir.urlObj))
             ) {
+                if (isPreview) return false;
+                trace.note('fallback', 'no-forum-shell');
+                trace.end();
                 window.location.href = finalUrl;
-                return;
+                return false;
             }
+            if (isPreview && pendingRedir) return false;
 
             const prevRoute = route;
             const nextRoute = parseRoute(finalUrl);
@@ -857,6 +1134,8 @@
                 finalUrl,
                 pushHistory,
                 restoreScrollY,
+                stylesChanged: true,
+                isPreview: Boolean(isPreview),
                 document
             };
 
@@ -866,24 +1145,35 @@
             // 1. 替换 body 前同步更新路由状态与根属性（0ms 无跳动）
             route = nextRoute;
             emitHook('onRouteChange', ctx);
+            trace.lap('prepare');
 
             // 2. 同步 <head> + <body> 内嵌站点样式，并通知 UI 层编译/适配
-            await runtime.syncHeadStylesheets(nextDoc, finalUrl);
+            ctx.stylesChanged = (await runtime.syncHeadStylesheets(nextDoc, finalUrl)) !== false;
             emitHook('onHeadStylesSynced', ctx);
+            trace.lap(ctx.stylesChanged ? 'styles' : 'styles(same)');
 
             // 3. 在内存中预处理新 DOM，上屏即最终态（零回流跳动）
             emitHook('onTransformIncoming', ctx);
+            trace.lap('transform');
 
             // 4. 更新标题与历史栈
             if (nextDoc.title) document.title = nextDoc.title;
             if (pushHistory) {
                 try {
-                    window.history.replaceState({ spTurbo: true, scrollY: window.scrollY || 0 }, '', window.location.href);
+                    window.history.replaceState({ spTurbo: true, scrollY: prevScrollY }, '', window.location.href);
                     window.history.pushState({ spTurbo: true, scrollY: 0 }, '', finalUrl);
                 } catch (_) { /* ignore */ }
             }
 
             // 5. 默认 DOM 原子替换（或交由自定义 UI 的 customSwap 逃生舱按路由接管）
+            // 新内容上屏即结束进度条；脚本重放（如首页 widget）在后台继续，不再拖住进度条
+            let progressDone = false;
+            const finishProgress = () => {
+                if (progressDone) return;
+                progressDone = true;
+                emitHook('onProgress', 100);
+            };
+            runtime.cancelHydration();
             const defaultSwap = async () => {
                 if (document.body) {
                     document.body.id = nextDoc.body.id || '';
@@ -905,13 +1195,28 @@
                     document.body.appendChild(frag);
                     for (let i = 0; i < extras.length; i++) document.body.appendChild(extras[i]);
                 }
+                trace.markPaint();
 
                 // 6. 重置 PHPWind 运行时容器并执行上屏后挂载与脚本重放
                 runtime.resetRuntimeState();
                 const liveCtx = Object.assign({}, ctx, { body: document.body });
                 emitHook('onAfterSwap', liveCtx);
-                await runtime.hydratePageScripts(nextScripts, finalUrl);
+                if (isPreview) {
+                    emitHook('onProgress', 90);
+                    return;
+                }
+                finishProgress();
+                trace.lap('swap');
+                const hs = trace.enabled ? { inline: 0, replayed: 0, loaded: 0, waitMs: 0, slowMs: 0, slowSrc: '' } : null;
+                await runtime.hydratePageScripts(nextScripts, finalUrl, hs);
+                trace.lap('hydrate');
+                if (hs) {
+                    trace.note('scripts', `${hs.inline}inline/${hs.replayed}replay/${hs.loaded}load`);
+                    trace.note('scriptWait', `${Math.round(hs.waitMs)}ms`);
+                    if (hs.slowMs >= 30) trace.note('slowest', `${shortUrl(hs.slowSrc)}(${Math.round(hs.slowMs)}ms)`);
+                }
                 emitHook('onAfterHydrate', liveCtx);
+                trace.lap('afterHydrate');
             };
 
             let handledByCustomSwap = false;
@@ -928,9 +1233,10 @@
             if (!handledByCustomSwap) {
                 await defaultSwap();
             }
+            if (!isPreview) finishProgress();
 
             // 延时跳转站内提示页同样走无闪跟随
-            if (pendingRedir && isTurboEligibleUrl(pendingRedir.urlObj)) {
+            if (!isPreview && pendingRedir && isTurboEligibleUrl(pendingRedir.urlObj)) {
                 const waitMs = Math.max(800, pendingRedir.delaySec * 1000);
                 metaRefreshTimer = setTimeout(() => {
                     metaRefreshTimer = null;
@@ -953,12 +1259,110 @@
                 if (hashTarget && hashTarget.scrollIntoView) hashTarget.scrollIntoView();
                 else window.scrollTo(0, 0);
             }
+            trace.lap('scroll');
+            trace.end();
+            return true;
+        }
+
+        function shortUrl(urlStr) {
+            try {
+                const u = new URL(urlStr, window.location.href);
+                return (u.pathname + u.search).slice(0, 80);
+            } catch (_) {
+                return String(urlStr).slice(0, 80);
+            }
+        }
+
+        // 渐进上屏：下载未完成时用已到达的部分 HTML 先上屏一次，下载完成后再做最终替换
+        function createPreviewer(progress, nav) {
+            if (!progress || !progress.subs || !isProgressiveEnabled()) return null;
+            const result = { shown: false, scrollY: 0, atMs: 0, kb: 0, skip: '' };
+            let routeOk = false;
+            let mainAt = -1;
+            let readyAt = 0;
+            let timer = null;
+            let stopped = false;
+            let running = null;
+            const check = () => {
+                if (stopped || activeNavController !== nav.controller) return;
+                if (!progress.headersAt || !progress.finalUrl) return;
+                const text = progress.text;
+                if (!routeOk) {
+                    if (PREVIEW_ROUTES.indexOf(parseRoute(progress.finalUrl).name) === -1) {
+                        stopped = true;
+                        return;
+                    }
+                    routeOk = true;
+                }
+                if (/<meta\b[^>]*http-equiv\s*=\s*["']?refresh/i.test(text.slice(0, 4096))) {
+                    stopped = true;
+                    result.skip = 'refresh';
+                    return;
+                }
+                if (mainAt < 0) mainAt = text.search(PREVIEW_MAIN_RE);
+                if (mainAt < 0 || text.length - mainAt < PREVIEW_MIN_MAIN_CHARS) return;
+                const now = perfNow();
+                if (!readyAt) readyAt = now;
+                const wait = Math.max(progress.headersAt + PREVIEW_DELAY_MS, readyAt + PREVIEW_GRACE_MS) - now;
+                if (wait > 0) {
+                    if (!timer) timer = setTimeout(() => { timer = null; check(); }, wait);
+                    return;
+                }
+                stopped = true;
+                // 截到最后一个完整标签，避免半截属性/标签进入解析
+                const partial = text.slice(0, text.lastIndexOf('>') + 1);
+                running = swapDocumentFromHtml(partial, progress.finalUrl, nav.pushHistory, nav.restoreScrollY, nav.trace, true)
+                    .then((ok) => {
+                        if (!ok) {
+                            result.skip = 'rejected';
+                            return;
+                        }
+                        result.shown = true;
+                        result.scrollY = window.scrollY || 0;
+                        result.atMs = Math.round(perfNow() - nav.clickAt);
+                        result.kb = Math.round(partial.length / 1024);
+                    }, () => {});
+            };
+            const stop = () => {
+                stopped = true;
+                clearTimeout(timer);
+                const i = progress.subs.indexOf(check);
+                if (i !== -1) progress.subs.splice(i, 1);
+            };
+            progress.subs.push(check);
+            check();
+            return {
+                stop,
+                async settle() {
+                    stop();
+                    if (running) await running;
+                    // 未预览原因：nomain=没有 #main；short=#main 后内容不足；ready@X=到 X ms（距响应头）才够，随即下完
+                    if (!result.shown && routeOk && !result.skip) {
+                        result.skip = mainAt < 0 ? 'nomain' : (readyAt ? `ready@${Math.round(readyAt - progress.headersAt)}ms` : 'short');
+                    }
+                    return result;
+                }
+            };
+        }
+
+        // 边下载边预热 body 内同源脚本（如首页 widget），不必等整页下完才开始请求
+        function warmScriptsWhileStreaming(progress) {
+            if (!progress || !progress.subs || progress.warming) return;
+            progress.warming = true;
+            let scanned = 0;
+            progress.subs.push(() => {
+                const end = progress.text.lastIndexOf('>') + 1;
+                if (end > scanned && progress.finalUrl) {
+                    scanned = runtime.warmPageScripts(progress.text.slice(0, end), progress.finalUrl, scanned);
+                }
+            });
         }
 
         async function navigate(urlStr, navOpts) {
             const o = navOpts || {};
             const pushHistory = o.pushHistory !== false;
             const restoreScrollY = typeof o.restoreScrollY === 'number' ? o.restoreScrollY : null;
+            const trace = createPerfTrace(`nav ${shortUrl(urlStr)}`);
 
             clearTimeout(metaRefreshTimer);
             metaRefreshTimer = null;
@@ -969,18 +1373,54 @@
             activeNavController = controller;
             emitHook('onProgress', 35);
 
+            let previewer = null;
             try {
                 const bypassCache = Boolean(o.bypassCache || (pushHistory && urlStr === route.url));
-                const entry = await cache.fetchPageHtml(urlStr, controller ? controller.signal : undefined, bypassCache);
-                if (activeNavController !== controller) return;
-                emitHook('onProgress', 85);
-                await swapDocumentFromHtml(entry.html, entry.finalUrl, pushHistory, restoreScrollY);
-                emitHook('onProgress', 100);
+                const clickAt = perfNow();
+                if (trace.enabled) {
+                    trace.note('cache', bypassCache ? 'bypass' : (cache.has(urlStr) ? 'hit' : (cache.isInflight(urlStr) ? 'inflight' : 'miss')));
+                }
+                const pending = cache.fetchPageHtml(urlStr, controller ? controller.signal : undefined, bypassCache);
+                warmScriptsWhileStreaming(pending.progress);
+                previewer = createPreviewer(pending.progress, { controller, pushHistory, restoreScrollY, trace, clickAt });
+                const entry = await pending;
+                trace.lap('fetch');
+                const tm = entry.timing;
+                // 命中缓存时 timing 属于早先那次下载，不再输出以免误读
+                if (trace.enabled && tm && tm.done && tm.done >= clickAt) {
+                    // server=请求发出到响应头（服务器处理）；download=正文传输；headStart=预取比点击提前多少
+                    trace.note('server', `${Math.round(tm.headers - tm.start)}ms`);
+                    trace.note('download', `${Math.round(tm.done - tm.headers)}ms/${Math.round(entry.html.length / 1024)}KB`);
+                    if (tm.start < clickAt) trace.note('headStart', `${Math.round(clickAt - tm.start)}ms`);
+                    const bursts = pending.progress && pending.progress.bursts;
+                    if (bursts && bursts.length) {
+                        trace.note('stream', bursts.map((b) => `${Math.max(0, Math.round(b[0]))}:${Math.round(b[1] / 1024)}K`).join(','));
+                    }
+                }
+                const pv = previewer ? await previewer.settle() : null;
+                if (activeNavController !== controller) {
+                    trace.note('aborted', 'superseded');
+                    trace.end();
+                    return;
+                }
+                if (pv && pv.shown) {
+                    // 预览已推入历史；预览期间用户滚动过则保留其位置，否则沿用 restoreScrollY / 锚点 / 顶部
+                    trace.note('preview', `${pv.atMs}ms/${pv.kb}KB`);
+                    const curY = window.scrollY || 0;
+                    await swapDocumentFromHtml(entry.html, entry.finalUrl, false, curY !== pv.scrollY ? curY : restoreScrollY, trace);
+                } else {
+                    if (pv && pv.skip) trace.note('preview', `skip(${pv.skip})`);
+                    emitHook('onProgress', 85);
+                    await swapDocumentFromHtml(entry.html, entry.finalUrl, pushHistory, restoreScrollY, trace);
+                }
             } catch (err) {
                 if (err && err.name === 'AbortError') return;
+                trace.note('fallback', (err && err.message) || 'error');
+                trace.end();
                 emitHook('onProgress', 0);
                 window.location.href = urlStr;
             } finally {
+                if (previewer) previewer.stop();
                 if (activeNavController === controller) activeNavController = null;
             }
         }
@@ -1019,7 +1459,6 @@
                     cache.clear();
                     emitHook('onProgress', 85);
                     await swapDocumentFromHtml(buyHtml, respUrl, true, 0);
-                    emitHook('onProgress', 100);
                     return;
                 }
 
@@ -1046,7 +1485,6 @@
                     window.history.replaceState({ spTurbo: true, scrollY: savedScrollY }, '', freshEntry.finalUrl);
                 } catch (_) { /* ignore */ }
                 await swapDocumentFromHtml(freshEntry.html, freshEntry.finalUrl, false, savedScrollY);
-                emitHook('onProgress', 100);
             } catch (_) {
                 btn.removeAttribute('data-sp-buying');
                 btn.disabled = origDisabled;
@@ -1112,7 +1550,6 @@
                     if (activeNavController !== controller) return;
                     emitHook('onProgress', 90);
                     await swapDocumentFromHtml(nextEntry.html, nextEntry.finalUrl, true, 0);
-                    emitHook('onProgress', 100);
                     return;
                 }
 
@@ -1124,7 +1561,6 @@
                             const nextEntry = await cache.fetchPageHtml(u.href, controller ? controller.signal : undefined, true);
                             if (activeNavController !== controller) return;
                             await swapDocumentFromHtml(nextEntry.html, nextEntry.finalUrl, true, 0);
-                            emitHook('onProgress', 100);
                             return;
                         }
                     }
@@ -1136,7 +1572,6 @@
                     cache.set(finalUrlObj.href, { html, finalUrl: finalUrlObj.href, ts: Date.now() });
                 }
                 await swapDocumentFromHtml(html, finalUrlObj.href, true, 0);
-                emitHook('onProgress', 100);
             } catch (err) {
                 if (err && err.name === 'AbortError') return;
                 if (btn) {
@@ -1151,9 +1586,19 @@
             }
         }
 
-        function prefetch(urlStr) {
+        // isHover：悬停猜测，受并发上限约束；pointerdown 点击在即，不受限
+        function prefetch(urlStr, isHover) {
             if (!urlStr || urlStr === route.url || cache.has(urlStr) || cache.isInflight(urlStr)) return;
-            cache.fetchPageHtml(urlStr).catch(() => {});
+            if (isHover && hoverPrefetchInflight >= HOVER_PREFETCH_MAX_INFLIGHT) return;
+            if (isHover) hoverPrefetchInflight++;
+            const pending = cache.fetchPageHtml(urlStr);
+            warmScriptsWhileStreaming(pending.progress);
+            pending
+                .then((entry) => runtime.warmPageScripts(entry.html, entry.finalUrl))
+                .catch(() => {})
+                .finally(() => {
+                    if (isHover) hoverPrefetchInflight--;
+                });
         }
 
         function bindEvents() {
@@ -1182,7 +1627,7 @@
                 if (!isEnabled()) return;
                 const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
                 const urlObj = getAnchorTurboUrl(anchor, route);
-                if (!urlObj) return;
+                if (!urlObj || !isHoverPrefetchSafeUrl(urlObj)) return;
                 const href = urlObj.href;
                 if (href === route.url || cache.has(href) || cache.isInflight(href)) return;
                 if (hoverHref === href && hoverTimer) return;
@@ -1191,7 +1636,7 @@
                 hoverTimer = setTimeout(() => {
                     hoverTimer = null;
                     hoverHref = '';
-                    prefetch(href);
+                    prefetch(href, true);
                 }, 65);
             }, true);
 
@@ -1210,7 +1655,7 @@
                 const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
                 const urlObj = getAnchorTurboUrl(anchor, route);
                 if (!urlObj) return;
-                prefetch(urlObj.href);
+                prefetch(urlObj.href, false);
             }, true);
 
             // 2. 拦截同站链接点击 -> 零白闪无缝切页
@@ -1405,23 +1850,36 @@
         }
 
         function bootStart() {
+            const trace = createPerfTrace('boot (document-start)');
             const ctx = makeCtx();
             if (turbo && typeof turbo.bootStart === 'function') turbo.bootStart();
             if (theme && typeof theme.bootStart === 'function') theme.bootStart(ctx);
+            trace.lap('theme');
             for (let i = 0; i < components.length; i++) {
                 const comp = components[i];
                 if (typeof comp.bindGlobal === 'function') comp.bindGlobal(ctx);
                 if (typeof comp.bootStart === 'function') comp.bootStart(ctx);
             }
+            trace.lap('components');
+            trace.end();
         }
 
         function mountInitial() {
             const ctx = makeCtx({ isInitial: true });
+            const trace = createPerfTrace(`initial ${ctx.route.name}`);
+            if (trace.enabled) trace.note('startedAt', `${Math.round(perfNow())}ms`);
             if (turbo && typeof turbo.start === 'function') turbo.start();
+            trace.lap('turboStart');
             if (theme && typeof theme.onHeadStylesSynced === 'function') theme.onHeadStylesSynced(ctx);
+            trace.lap('compileCss');
             runTransform(ctx);
+            trace.lap('transform');
             runMount(ctx);
+            trace.lap('mount');
             runAfterHydrate(ctx);
+            trace.lap('afterHydrate');
+            trace.markPaint();
+            trace.end();
         }
 
         function syncAll() {
@@ -2452,20 +2910,55 @@
         }
     }
 
+    // 按样式表内容缓存编译结果
+    const COMPILED_SHEET_CACHE_MAX = 40;
+    const compiledSheetCache = new Map();
+    let lastAutoCssText = null;
+
+    function getSheetCacheKey(sheet, ruleCount) {
+        const owner = sheet.ownerNode;
+        if (!owner) return '';
+        if (owner.tagName === 'STYLE') {
+            const text = owner.textContent || '';
+            return text ? `s${ruleCount}:${text}` : '';
+        }
+        return sheet.href ? `l${ruleCount}:${sheet.href}` : '';
+    }
+
+    function compileSheetCached(sheet) {
+        const rules = sheet.cssRules;
+        if (!rules || !rules.length) return '';
+        const key = getSheetCacheKey(sheet, rules.length);
+        if (key && compiledSheetCache.has(key)) return compiledSheetCache.get(key);
+        const out = [];
+        compileCssRules(rules, out);
+        const css = out.join('\n');
+        if (key) {
+            if (compiledSheetCache.size >= COMPILED_SHEET_CACHE_MAX) {
+                const oldest = compiledSheetCache.keys().next().value;
+                compiledSheetCache.delete(oldest);
+            }
+            compiledSheetCache.set(key, css);
+        }
+        return css;
+    }
+
     function recompileSiteStylesheets(autoStyleEl) {
         if (!document.styleSheets || !autoStyleEl) return;
-        const out = [];
+        const parts = [];
         for (let i = 0; i < document.styleSheets.length; i++) {
             const sheet = document.styleSheets[i];
             const owner = sheet.ownerNode;
             if (owner && (owner.id === STYLE_ID || owner.id === AUTO_STYLE_ID || (owner.getAttribute && owner.getAttribute('data-sp-ui-style') === '1'))) continue;
             try {
-                if (sheet.cssRules && sheet.cssRules.length) {
-                    compileCssRules(sheet.cssRules, out);
-                }
+                const css = compileSheetCached(sheet);
+                if (css) parts.push(css);
             } catch (_) { /* cross-origin */ }
         }
-        autoStyleEl.textContent = out.join('\n');
+        const next = parts.join('\n');
+        if (next === lastAutoCssText && autoStyleEl.textContent === next) return;
+        lastAutoCssText = next;
+        autoStyleEl.textContent = next;
     }
 
     // ==========================================
@@ -2528,6 +3021,9 @@
         let mainStyleEl = null;
         let autoStyleEl = null;
         let iframeHookBound = false;
+        // 已适配节点（adoptNode 后身份不变），afterHydrate 复扫时跳过
+        let adaptedInline = new WeakSet();
+        let lastCompiledSheetCount = -1;
 
         function applyCollapseRootState(route) {
             const root = document.documentElement;
@@ -2593,7 +3089,16 @@
         function scanInlineNodesIn(root) {
             if (!store.isDarkEffective() || !root || !root.querySelectorAll) return;
             const list = root.querySelectorAll(INLINE_SELECTOR);
-            for (let i = 0; i < list.length; i++) adaptInlineElement(list[i]);
+            for (let i = 0; i < list.length; i++) {
+                const el = list[i];
+                if (adaptedInline.has(el)) continue;
+                adaptedInline.add(el);
+                adaptInlineElement(el);
+            }
+        }
+
+        function getSheetCount() {
+            return document.styleSheets ? document.styleSheets.length : 0;
         }
 
         function syncSingleIframe(iframe) {
@@ -2646,8 +3151,12 @@
                     }, false);
                 }
             },
-            onHeadStylesSynced() {
+            onHeadStylesSynced(ctx) {
+                // 站点样式未变且表数量一致时跳过重编
+                const sheetCount = getSheetCount();
+                if (ctx && ctx.stylesChanged === false && sheetCount === lastCompiledSheetCount) return;
                 recompileSiteStylesheets(autoStyleEl);
+                lastCompiledSheetCount = sheetCount;
             },
             transformIncoming(ctx) {
                 if (store.isDarkEffective()) scanInlineNodesIn(ctx.body);
@@ -2662,6 +3171,7 @@
                 applyRoot(ctx.route);
                 ensureStyleInjectedOnce();
                 adaptSameOriginIframes();
+                adaptedInline = new WeakSet();
                 if (store.isDarkEffective() && document.body) scanInlineNodesIn(document.body);
             }
         };
