@@ -1,0 +1,164 @@
+/**
+ * 可插拔 UI 组件与主题调度器
+ * - 统一管理 Theme 适配器与按路由匹配的 Component 注册表
+ * - 通过单个适配器插件挂载到 TurboEngine，实现“响应式 Turbo 内核”与“UI 方案”彻底解耦
+ */
+function createUiManager(options) {
+    const opts = options || {};
+    const turbo = opts.turbo || null;
+    const store = opts.store || null;
+    const theme = opts.theme || null;
+    const components = Array.isArray(opts.components) ? opts.components.slice() : [];
+    const mounted = new Set();
+
+    function matchesRoute(comp, route) {
+        if (!comp || !comp.routes || comp.routes === '*') return true;
+        if (typeof comp.routes === 'function') return Boolean(comp.routes(route));
+        if (Array.isArray(comp.routes)) return comp.routes.indexOf(route.name) !== -1;
+        return comp.routes === route.name;
+    }
+
+    function makeCtx(extra) {
+        const route = turbo ? turbo.getRoute() : (store ? store.getRoute() : parseRoute(getCurrentUrl()));
+        return Object.assign({ route, document, body: document.body, store, turbo, theme }, extra || {});
+    }
+
+    function unmountActive(ctx) {
+        for (let i = 0; i < components.length; i++) {
+            const comp = components[i];
+            if (mounted.has(comp) && typeof comp.unmount === 'function') {
+                comp.unmount(ctx);
+            }
+        }
+        mounted.clear();
+    }
+
+    function runTransform(ctx) {
+        if (theme && typeof theme.transformIncoming === 'function') theme.transformIncoming(ctx);
+        for (let i = 0; i < components.length; i++) {
+            const comp = components[i];
+            if (matchesRoute(comp, ctx.route) && typeof comp.transform === 'function') {
+                comp.transform(ctx);
+            }
+        }
+    }
+
+    function runMount(ctx) {
+        for (let i = 0; i < components.length; i++) {
+            const comp = components[i];
+            if (!matchesRoute(comp, ctx.route)) continue;
+            if (typeof comp.mount === 'function') comp.mount(ctx);
+            mounted.add(comp);
+        }
+        if (theme && typeof theme.afterSwap === 'function') theme.afterSwap(ctx);
+    }
+
+    function runAfterHydrate(ctx) {
+        if (theme && typeof theme.afterHydrate === 'function') theme.afterHydrate(ctx);
+        for (let i = 0; i < components.length; i++) {
+            const comp = components[i];
+            if (matchesRoute(comp, ctx.route) && typeof comp.afterHydrate === 'function') {
+                comp.afterHydrate(ctx);
+            }
+        }
+    }
+
+    const turboPlugin = {
+        isOwnedStyle(styleEl) {
+            return Boolean(theme && typeof theme.isOwnedStyle === 'function' && theme.isOwnedStyle(styleEl));
+        },
+        getPersistentNodes() {
+            const nodes = [];
+            const ctx = makeCtx();
+            for (let i = 0; i < components.length; i++) {
+                const fn = components[i].getPersistentNodes;
+                if (typeof fn !== 'function') continue;
+                const list = fn(ctx);
+                if (!Array.isArray(list)) continue;
+                for (let j = 0; j < list.length; j++) {
+                    if (list[j]) nodes.push(list[j]);
+                }
+            }
+            return nodes;
+        },
+        onProgress(pct) {
+            const ctx = makeCtx();
+            for (let i = 0; i < components.length; i++) {
+                if (typeof components[i].onProgress === 'function') components[i].onProgress(pct, ctx);
+            }
+        },
+        onBeforeSwap(navCtx) {
+            unmountActive(makeCtx(navCtx));
+        },
+        onRouteChange(navCtx) {
+            if (store && typeof store.setRoute === 'function') store.setRoute(navCtx.route);
+            if (theme && typeof theme.applyRoot === 'function') theme.applyRoot(navCtx.route);
+        },
+        onHeadStylesSynced(navCtx) {
+            if (theme && typeof theme.onHeadStylesSynced === 'function') theme.onHeadStylesSynced(makeCtx(navCtx));
+        },
+        onTransformIncoming(navCtx) {
+            runTransform(makeCtx(navCtx));
+        },
+        onAfterSwap(navCtx) {
+            runMount(makeCtx(navCtx));
+        },
+        onAfterHydrate(navCtx) {
+            runAfterHydrate(makeCtx(navCtx));
+        }
+    };
+
+    if (turbo && typeof turbo.use === 'function') {
+        turbo.use(turboPlugin);
+    }
+
+    function bootStart() {
+        const ctx = makeCtx();
+        if (theme && typeof theme.bootStart === 'function') theme.bootStart(ctx);
+        for (let i = 0; i < components.length; i++) {
+            const comp = components[i];
+            if (typeof comp.bindGlobal === 'function') comp.bindGlobal(ctx);
+            if (typeof comp.bootStart === 'function') comp.bootStart(ctx);
+        }
+    }
+
+    function mountInitial() {
+        const ctx = makeCtx({ isInitial: true });
+        if (turbo && typeof turbo.start === 'function') turbo.start();
+        if (theme && typeof theme.onHeadStylesSynced === 'function') theme.onHeadStylesSynced(ctx);
+        runTransform(ctx);
+        runMount(ctx);
+        runAfterHydrate(ctx);
+    }
+
+    function syncAll() {
+        const ctx = makeCtx();
+        if (theme && typeof theme.sync === 'function') theme.sync(ctx);
+        for (let i = 0; i < components.length; i++) {
+            const comp = components[i];
+            if (typeof comp.update === 'function' && (mounted.has(comp) || matchesRoute(comp, ctx.route))) {
+                comp.update(ctx);
+            }
+        }
+    }
+
+    function registerComponent(comp) {
+        if (comp && components.indexOf(comp) === -1) components.push(comp);
+    }
+
+    function getComponent(id) {
+        for (let i = 0; i < components.length; i++) {
+            if (components[i].id === id) return components[i];
+        }
+        return null;
+    }
+
+    return {
+        bootStart,
+        mountInitial,
+        syncAll,
+        registerComponent,
+        getComponent,
+        turboPlugin
+    };
+}

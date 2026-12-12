@@ -106,13 +106,13 @@ function compileCssRules(ruleList, out) {
     }
 }
 
-function recompileSiteStylesheets() {
+function recompileSiteStylesheets(autoStyleEl) {
     if (!document.styleSheets || !autoStyleEl) return;
     const out = [];
     for (let i = 0; i < document.styleSheets.length; i++) {
         const sheet = document.styleSheets[i];
         const owner = sheet.ownerNode;
-        if (owner && (owner.id === STYLE_ID || owner.id === AUTO_STYLE_ID)) continue;
+        if (owner && (owner.id === STYLE_ID || owner.id === AUTO_STYLE_ID || (owner.getAttribute && owner.getAttribute('data-sp-ui-style') === '1'))) continue;
         try {
             if (sheet.cssRules && sheet.cssRules.length) {
                 compileCssRules(sheet.cssRules, out);

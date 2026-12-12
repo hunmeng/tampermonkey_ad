@@ -1,0 +1,367 @@
+const CORE_LIB_SCRIPT_RE = /(?:^|\/)(?:core|pw_ajax|global|jquery|bootstrap|pw_common|upload|color_picker)[^/]*\.js(?:\?|$)/i;
+const PAGE_REPLAY_SCRIPT_RE = /(?:^|\/)(?:wind_c_editor|pw_lwd)[^/]*\.js(?:\?|$)/i;
+
+function createPhpwindRuntime() {
+    const loadedExternalScripts = new Set();
+    const externalScriptCache = new Map();
+
+    function execMainWorldScript(code) {
+        if (!code || !document.body) return;
+        try {
+            const el = document.createElement('script');
+            el.textContent = code;
+            document.body.appendChild(el);
+            el.remove();
+        } catch (_) { /* ignore non-critical inline script errors */ }
+    }
+
+    function loadExternalScriptOnce(absUrl) {
+        return new Promise((resolve) => {
+            let settled = false;
+            const done = () => { if (!settled) { settled = true; resolve(); } };
+            const el = document.createElement('script');
+            el.src = absUrl;
+            el.async = false;
+            el.addEventListener('load', done, { once: true });
+            el.addEventListener('error', done, { once: true });
+            setTimeout(done, 3000);
+            (document.head || document.documentElement).appendChild(el);
+        });
+    }
+
+    async function fetchSameOriginScriptText(absUrl) {
+        const isStaticJs = /\.js(?:\?|$)/i.test(absUrl);
+        if (isStaticJs && externalScriptCache.has(absUrl)) {
+            return externalScriptCache.get(absUrl);
+        }
+        const resp = await fetch(absUrl, { method: 'GET', credentials: 'same-origin' });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const ct = resp.headers.get('content-type') || '';
+        const buf = await resp.arrayBuffer();
+        const text = decodeHtmlBuffer(buf, ct);
+        if (isStaticJs && text) {
+            if (externalScriptCache.size >= 30) {
+                const oldest = externalScriptCache.keys().next().value;
+                if (oldest) externalScriptCache.delete(oldest);
+            }
+            externalScriptCache.set(absUrl, text);
+        }
+        return text;
+    }
+
+    function recordInitialResources(isOwnedStyle) {
+        const scripts = document.querySelectorAll('script');
+        for (let i = 0; i < scripts.length; i++) {
+            if (scripts[i].src) loadedExternalScripts.add(scripts[i].src);
+        }
+        const styles = document.querySelectorAll('style');
+        for (let i = 0; i < styles.length; i++) {
+            const owned = (typeof isOwnedStyle === 'function' && isOwnedStyle(styles[i])) ||
+                styles[i].getAttribute('data-sp-ui-style') === '1';
+            if (!owned) {
+                styles[i].setAttribute('data-sp-site-style', '1');
+            }
+        }
+        if (!document.head) return;
+        const links = document.head.querySelectorAll('link[rel="stylesheet"]');
+        for (let i = 0; i < links.length; i++) {
+            links[i].setAttribute('data-sp-site-link', '1');
+        }
+    }
+
+    function syncHeadStylesheets(nextDoc, baseUrl) {
+        if (!document.head) return Promise.resolve();
+        const oldSiteStyles = document.querySelectorAll('style[data-sp-site-style="1"]');
+        for (let i = 0; i < oldSiteStyles.length; i++) oldSiteStyles[i].remove();
+
+        // 同时收集 nextDoc 中 <head> 与 <body> 内的所有 <style>（如 profile.php/message.php 的内嵌样式）
+        // 在替换 <body> 之前统一挂载到 <head>，确保 UI 主题可先重编样式表再上屏
+        const nextStyles = Array.from(nextDoc.querySelectorAll('style'));
+        for (let i = 0; i < nextStyles.length; i++) {
+            const st = document.createElement('style');
+            st.type = 'text/css';
+            st.setAttribute('data-sp-site-style', '1');
+            st.textContent = nextStyles[i].textContent;
+            document.head.appendChild(st);
+            if (nextDoc.body && nextStyles[i].parentNode && nextStyles[i].parentNode !== nextDoc.head) {
+                nextStyles[i].remove();
+            }
+        }
+
+        const curLinks = Array.from(document.head.querySelectorAll('link[data-sp-site-link="1"]'));
+        const curMap = new Map();
+        for (let i = 0; i < curLinks.length; i++) {
+            const href = curLinks[i].getAttribute('href');
+            if (href) {
+                try { curMap.set(new URL(href, window.location.href).href, curLinks[i]); } catch (_) { /* ignore */ }
+            }
+        }
+        const nextLinks = nextDoc.head ? Array.from(nextDoc.head.querySelectorAll('link[rel="stylesheet"]')) : [];
+        const keepHrefs = new Set();
+        const pendingLoads = [];
+        for (let i = 0; i < nextLinks.length; i++) {
+            const rawHref = nextLinks[i].getAttribute('href');
+            if (!rawHref) continue;
+            let absHref = '';
+            try { absHref = new URL(rawHref, baseUrl).href; } catch (_) { continue; }
+            keepHrefs.add(absHref);
+            if (curMap.has(absHref)) continue;
+            const linkEl = document.createElement('link');
+            linkEl.rel = 'stylesheet';
+            linkEl.href = absHref;
+            linkEl.setAttribute('data-sp-site-link', '1');
+            pendingLoads.push(new Promise((resolve) => {
+                let done = false;
+                const finish = () => { if (!done) { done = true; resolve(); } };
+                linkEl.addEventListener('load', finish, { once: true });
+                linkEl.addEventListener('error', finish, { once: true });
+                setTimeout(finish, 600);
+            }));
+            document.head.appendChild(linkEl);
+        }
+        curMap.forEach((el, href) => {
+            if (!keepHrefs.has(href)) el.remove();
+        });
+
+        return pendingLoads.length ? Promise.all(pendingLoads).then(() => {}) : Promise.resolve();
+    }
+
+    function resetRuntimeState() {
+        execMainWorldScript(`(function(){
+            try {
+                if (window.read) {
+                    if (window.read.t) { clearTimeout(window.read.t); window.read.t = 0; }
+                    window.read.obj = null;
+                    window.read.pid = null;
+                    if (window.read.menu) {
+                        window.read.menu.innerHTML = '';
+                        window.read.menu.className = 'menu';
+                        window.read.menu.onmouseover = null;
+                        window.read.menu.onmouseout = null;
+                        window.read.menu.style.display = 'none';
+                        window.read.menu.style.visibility = 'hidden';
+                        if (document.body) {
+                            var first = document.body.firstChild || (document.body.childNodes && document.body.childNodes[0]) || null;
+                            if (first !== window.read.menu) document.body.insertBefore(window.read.menu, first);
+                        }
+                    } else if (typeof window.read.init === 'function') {
+                        window.read.init();
+                    }
+                }
+            } catch (_) {}
+            try {
+                if (window.ajax) {
+                    if (window.ajax.t) { clearTimeout(window.ajax.t); window.ajax.t = null; }
+                    if (window.ajax.time) { clearTimeout(window.ajax.time); window.ajax.time = null; }
+                    window.ajax.request = null;
+                    window.ajax.recall = null;
+                    window.ajax.last = 0;
+                }
+            } catch (_) {}
+            try {
+                if (window.bbsNoticeO) { clearTimeout(window.bbsNoticeO); window.bbsNoticeO = 0; }
+                if (typeof window.openmenu !== 'undefined') window.openmenu = {};
+                if (window.newAtt && typeof window.newAtt.aid === 'number') window.newAtt.aid = 0;
+                if (typeof window.color_picker_div !== 'undefined') window.color_picker_div = false;
+                if (typeof window.WYSIWYD !== 'undefined') window.WYSIWYD = undefined;
+                if (typeof window.editor !== 'undefined') window.editor = undefined;
+                document.onmousemove = '';
+                document.onmouseup = '';
+                document.onclick = '';
+                document.onkeydown = null;
+            } catch (_) {}
+        })();`);
+    }
+
+    function installMainWorldHydrationHooks() {
+        execMainWorldScript(`(function(){
+            window.__spReadyQ = [];
+            window.__spPrevOnload = window.onload;
+            window.onload = null;
+            if (!window.__spOrigDocAdd) {
+                window.__spOrigDocAdd = document.addEventListener;
+                document.addEventListener = function(t, fn) {
+                    if (t === 'DOMContentLoaded' && typeof fn === 'function') { window.__spReadyQ.push(fn); return; }
+                    return window.__spOrigDocAdd.apply(this, arguments);
+                };
+            }
+            if (!window.__spOrigWinAdd) {
+                window.__spOrigWinAdd = window.addEventListener;
+                window.addEventListener = function(t, fn) {
+                    if ((t === 'load' || t === 'DOMContentLoaded') && typeof fn === 'function') { window.__spReadyQ.push(fn); return; }
+                    return window.__spOrigWinAdd.apply(this, arguments);
+                };
+            }
+            window.__spWriteBegin = function() {
+                window.__spOrigWrite = document.write;
+                window.__spOrigWriteln = document.writeln;
+                window.__spWriteBuf = '';
+                document.write = function() {
+                    for (var i = 0; i < arguments.length; i++) window.__spWriteBuf += String(arguments[i]);
+                };
+                document.writeln = function() {
+                    for (var i = 0; i < arguments.length; i++) window.__spWriteBuf += String(arguments[i]);
+                    window.__spWriteBuf += '\\n';
+                };
+            };
+            window.__spWriteEnd = function(slotIdx) {
+                if (window.__spOrigWrite) { document.write = window.__spOrigWrite; window.__spOrigWrite = null; }
+                if (window.__spOrigWriteln) { document.writeln = window.__spOrigWriteln; window.__spOrigWriteln = null; }
+                var buf = window.__spWriteBuf || '';
+                window.__spWriteBuf = '';
+                if (slotIdx >= 0) {
+                    var slot = document.querySelector('span[data-sp-script-slot="' + slotIdx + '"]');
+                    if (slot) {
+                        if (buf && slot.parentNode) {
+                            try {
+                                if (/<script\\b/i.test(buf) && document.createRange) {
+                                    var range = document.createRange();
+                                    range.selectNode(slot);
+                                    var frag = range.createContextualFragment(buf);
+                                    var sc = frag.querySelectorAll('script[src]');
+                                    for (var k = 0; k < sc.length; k++) {
+                                        try {
+                                            var u = new URL(sc[k].getAttribute('src'), location.href);
+                                            if (u.origin !== location.origin) sc[k].remove();
+                                        } catch (_) { sc[k].remove(); }
+                                    }
+                                    slot.parentNode.insertBefore(frag, slot);
+                                } else if (slot.insertAdjacentHTML) {
+                                    slot.insertAdjacentHTML('beforebegin', buf);
+                                }
+                            } catch (_) {}
+                        }
+                        slot.remove();
+                    }
+                }
+            };
+        })();`);
+    }
+
+    function flushMainWorldHydrationHooks() {
+        execMainWorldScript(`(function(){
+            if (window.__spOrigDocAdd) { document.addEventListener = window.__spOrigDocAdd; window.__spOrigDocAdd = null; }
+            if (window.__spOrigWinAdd) { window.addEventListener = window.__spOrigWinAdd; window.__spOrigWinAdd = null; }
+            var q = window.__spReadyQ || [];
+            window.__spReadyQ = [];
+            if (typeof window.onload === 'function' && window.onload !== window.__spPrevOnload) q.push(window.onload);
+            for (var i = 0; i < q.length; i++) {
+                try { q[i].call(window); } catch (_) {}
+            }
+            try {
+                if (window.read && window.read.menu && document.body) {
+                    var first = document.body.firstChild || (document.body.childNodes && document.body.childNodes[0]) || null;
+                    if (first !== window.read.menu) document.body.insertBefore(window.read.menu, first);
+                }
+            } catch (_) {}
+        })();`);
+    }
+
+    function runInlineCodeInSlot(rawCode, slotIdx) {
+        const code = (rawCode || '').trim();
+        if (!code) return;
+        const hasBlockScoped = /\b(const|let)\s+[a-zA-Z_$]/.test(code);
+        const runnable = hasBlockScoped ? `(function(){\n${code}\n})();` : code;
+        const useWriteShim = slotIdx >= 0;
+        if (useWriteShim) execMainWorldScript('window.__spWriteBegin && window.__spWriteBegin();');
+        execMainWorldScript(runnable);
+        if (useWriteShim) execMainWorldScript(`window.__spWriteEnd && window.__spWriteEnd(${slotIdx});`);
+    }
+
+    function extractScriptsWithSlots(nextDoc) {
+        const rawNextScripts = Array.from(nextDoc.querySelectorAll('script'));
+        const nextScripts = [];
+        for (let i = 0; i < rawNextScripts.length; i++) {
+            const s = rawNextScripts[i];
+            const inBody = Boolean(nextDoc.body && (typeof nextDoc.body.contains === 'function' ? nextDoc.body.contains(s) : s.parentNode !== nextDoc.head));
+            nextScripts.push({
+                idx: i,
+                inBody,
+                src: s.getAttribute('src') || '',
+                code: s.textContent || ''
+            });
+            if (inBody && s.parentNode && typeof s.parentNode.insertBefore === 'function') {
+                const slot = (typeof nextDoc.createElement === 'function' ? nextDoc : document).createElement('span');
+                slot.setAttribute('data-sp-script-slot', String(i));
+                slot.setAttribute('style', 'display:none');
+                s.parentNode.insertBefore(slot, s);
+            }
+            s.remove();
+        }
+        return nextScripts;
+    }
+
+    async function hydratePageScripts(scriptItems, baseUrl) {
+        if (!scriptItems || !scriptItems.length) return;
+        installMainWorldHydrationHooks();
+
+        // 并发预拉取 body 内同源内容脚本（及 post.php 编辑器等需按页重跑的脚本），执行仍严格保持原文档顺序
+        const bodyScriptPromises = new Map();
+        const inflightStaticByUrl = new Map();
+        for (let i = 0; i < scriptItems.length; i++) {
+            const item = scriptItems[i];
+            if (!item.src) continue;
+            let abs = '';
+            try { abs = new URL(item.src, baseUrl).href; } catch (_) { continue; }
+            if (!abs.startsWith(window.location.origin)) continue;
+            const mustReplay = PAGE_REPLAY_SCRIPT_RE.test(abs);
+            if (!mustReplay && (!item.inBody || CORE_LIB_SCRIPT_RE.test(abs))) continue;
+            const isStaticJs = /\.js(?:\?|$)/i.test(abs);
+            let p = isStaticJs ? inflightStaticByUrl.get(abs) : null;
+            if (!p) {
+                p = fetchSameOriginScriptText(abs).then(
+                    (text) => ({ ok: true, text }),
+                    () => ({ ok: false, text: '' })
+                );
+                if (isStaticJs) inflightStaticByUrl.set(abs, p);
+            }
+            bodyScriptPromises.set(i, p);
+        }
+
+        try {
+            for (let i = 0; i < scriptItems.length; i++) {
+                const item = scriptItems[i];
+                if (item.src) {
+                    let abs = '';
+                    try { abs = new URL(item.src, baseUrl).href; } catch (_) { continue; }
+                    if (!abs.startsWith(window.location.origin)) continue;
+
+                    const mustReplay = PAGE_REPLAY_SCRIPT_RE.test(abs);
+                    const isCoreLib = !mustReplay && (!item.inBody || CORE_LIB_SCRIPT_RE.test(abs));
+                    if (isCoreLib) {
+                        if (loadedExternalScripts.has(abs)) continue;
+                        loadedExternalScripts.add(abs);
+                        await loadExternalScriptOnce(abs);
+                    } else {
+                        const prefetched = bodyScriptPromises.has(i)
+                            ? await bodyScriptPromises.get(i)
+                            : await fetchSameOriginScriptText(abs).then(
+                                (text) => ({ ok: true, text }),
+                                () => ({ ok: false, text: '' })
+                            );
+                        if (prefetched.ok) {
+                            runInlineCodeInSlot(prefetched.text, item.inBody ? item.idx : -1);
+                        } else if (!loadedExternalScripts.has(abs)) {
+                            loadedExternalScripts.add(abs);
+                            await loadExternalScriptOnce(abs);
+                        }
+                    }
+                } else if (item.code) {
+                    runInlineCodeInSlot(item.code, item.inBody ? item.idx : -1);
+                }
+            }
+        } finally {
+            flushMainWorldHydrationHooks();
+            const leftoverSlots = document.querySelectorAll('span[data-sp-script-slot]');
+            for (let i = 0; i < leftoverSlots.length; i++) leftoverSlots[i].remove();
+        }
+    }
+
+    return {
+        recordInitialResources,
+        syncHeadStylesheets,
+        resetRuntimeState,
+        extractScriptsWithSlots,
+        hydratePageScripts
+    };
+}

@@ -9,22 +9,61 @@ const rootDir = path.resolve(__dirname, '..');
 const srcDir = path.join(__dirname, 'src');
 const outFile = path.join(rootDir, 'spring_plus_dark.js');
 
+// 第 1 层：基础设施内核（与 UI 主题完全无关）
+const CORE_MODULES = [
+    'core/router.js',
+    'core/storage.js'
+];
+
+// 第 2 层：独立响应式 Turbo 引擎（可脱离任何 UI 主题独立运行，通过插件钩子对接任意 UI）
+const TURBO_MODULES = [
+    'turbo/rules.js',
+    'turbo/cache.js',
+    'turbo/runtime.js',
+    'turbo/engine.js'
+];
+
+// 第 3 层：可插拔 UI 框架底座 + 主题皮肤 + 独立组件（整层可按需替换）
+const UI_FRAMEWORK_MODULES = [
+    'ui/manager.js'
+];
+
+const DARK_THEME_MODULES = [
+    'ui/themes/dark/tokens.js',
+    'ui/themes/dark/color_utils.js',
+    'ui/themes/dark/icons.js',
+    'ui/themes/dark/styles/base.js',
+    'ui/themes/dark/styles/pages.js',
+    'ui/themes/dark/styles/components.js',
+    'ui/themes/dark/css_compiler.js',
+    'ui/themes/dark/theme.js'
+];
+
+const UI_COMPONENT_MODULES = [
+    'ui/components/progress_bar.js',
+    'ui/components/board_announcement.js',
+    'ui/components/pinned_threads.js',
+    'ui/components/moderator_columns.js',
+    'ui/components/page_enhancers.js',
+    'ui/components/broken_images.js',
+    'ui/components/fab.js',
+    'ui/components/settings_modal.js',
+    'ui/components/menu_shortcuts.js'
+];
+
+// 第 4 层：应用装配入口（粘合 Turbo 内核与选定的 UI 方案）
+const APP_MODULES = [
+    'app/store.js',
+    'app/main.js'
+];
+
 const MODULES = [
-    'constants.js',
-    'icons.js',
-    'config.js',
-    'color_utils.js',
-    'styles/base.js',
-    'styles/pages.js',
-    'styles/components.js',
-    'state.js',
-    'css_compiler.js',
-    'dom_enhancer.js',
-    'turbo/fetch.js',
-    'turbo/nav.js',
-    'settings_modal.js',
-    'ui_controls.js',
-    'main.js'
+    ...CORE_MODULES,
+    ...TURBO_MODULES,
+    ...UI_FRAMEWORK_MODULES,
+    ...DARK_THEME_MODULES,
+    ...UI_COMPONENT_MODULES,
+    ...APP_MODULES
 ];
 
 function readSrc(relPath) {
@@ -36,7 +75,7 @@ function indentBlock(code, spaces) {
     const pad = ' '.repeat(spaces);
     return code
         .split('\n')
-        .map(line => (line.length > 0 ? pad + line : ''))
+        .map((line) => (line.length > 0 ? pad + line : ''))
         .join('\n');
 }
 
@@ -45,13 +84,14 @@ function sectionBanner(label, spaces) {
     return `${pad}// ==========================================\n${pad}// [module] ${label}\n${pad}// ==========================================`;
 }
 
+function assembleModules(moduleList, spaces = 4) {
+    return moduleList
+        .map((rel) => `${sectionBanner(rel, spaces)}\n${indentBlock(readSrc(rel), spaces)}`)
+        .join('\n\n');
+}
+
 function build() {
     const header = readSrc('header.js');
-
-    const parts = MODULES.map(rel =>
-        `${sectionBanner(rel, 4)}\n${indentBlock(readSrc(rel), 4)}`
-    );
-
     const assembled = [
         header,
         '',
@@ -59,7 +99,7 @@ function build() {
         '(function () {',
         "    'use strict';",
         '',
-        parts.join('\n\n'),
+        assembleModules(MODULES, 4),
         '',
         '})();',
         ''
@@ -77,4 +117,19 @@ function build() {
     console.log(`[build] Generated ${path.relative(rootDir, outFile)} (${lineCount} lines, ${sizeKb} KB)`);
 }
 
-build();
+if (require.main === module) {
+    build();
+}
+
+module.exports = {
+    CORE_MODULES,
+    TURBO_MODULES,
+    UI_FRAMEWORK_MODULES,
+    DARK_THEME_MODULES,
+    UI_COMPONENT_MODULES,
+    APP_MODULES,
+    MODULES,
+    readSrc,
+    assembleModules,
+    build
+};

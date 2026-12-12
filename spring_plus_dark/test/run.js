@@ -15,10 +15,12 @@ const source = fs.readFileSync(builtScriptPath, 'utf8');
 function runStaticAudit() {
     assert.ok(source.includes('// @match        *://*.spring-plus.net/*'), 'matches spring-plus.net');
     assert.ok(source.includes('// @match        *://*.south-plus.net/*'), 'matches south-plus.net');
-    assert.ok(source.includes('// [module] constants.js'), 'built bundle contains module banners');
-    assert.ok(source.includes('// [module] turbo/nav.js'), 'built bundle contains turbo/nav.js');
-    assert.ok(source.includes('// [module] settings_modal.js'), 'built bundle contains settings_modal.js');
-    assert.ok(source.includes('// [module] main.js'), 'built bundle contains main.js');
+    assert.ok(source.includes('// [module] core/router.js'), 'built bundle contains core/router.js');
+    assert.ok(source.includes('// [module] turbo/engine.js'), 'built bundle contains turbo/engine.js');
+    assert.ok(source.includes('// [module] ui/manager.js'), 'built bundle contains ui/manager.js');
+    assert.ok(source.includes('// [module] ui/themes/dark/theme.js'), 'built bundle contains ui/themes/dark/theme.js');
+    assert.ok(source.includes('// [module] ui/components/settings_modal.js'), 'built bundle contains settings_modal.js');
+    assert.ok(source.includes('// [module] app/main.js'), 'built bundle contains app/main.js');
 
     const codeOnly = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
     assert.ok(!codeOnly.includes('MutationObserver'), 'must have ZERO MutationObserver overhead during page load');
@@ -28,7 +30,7 @@ function runStaticAudit() {
     assert.ok(!codeOnly.includes(':has('), 'must have ZERO streaming :has() invalidators');
     assert.ok(source.includes('.input:not([data-sp-title-wrap="1"])'), 'components.js .input rule must not re-border post.php title wrapper');
     assert.ok(source.includes('input:where(:not([type="checkbox"])'), 'components.js input base rule uses :where() so :focus and title input win specificity');
-    assert.ok(source.length < 220000, `built bundle should stay lean (<220KB), got ${source.length} chars`);
+    assert.ok(source.length < 260000, `built bundle should stay lean (<260KB), got ${source.length} chars`);
     console.log(`[PASS] Suite 1: Static performance & modular build audit (${(source.length / 1024).toFixed(1)} KB)`);
 }
 
@@ -1494,6 +1496,274 @@ function runBrokenImageTests() {
     console.log('[PASS] Suite 6: Broken avatar SVG fallback, post image retry/link card & CSS icon protection');
 }
 
+// ============================================================
+// Suite 7: Decoupled Turbo Engine + Swappable UI & Route Components
+// ============================================================
+async function runDecoupledTurboAndUiManagerTests() {
+    const builder = require('../build.js');
+    const standaloneTurboCode = [
+        "'use strict';",
+        builder.assembleModules([...builder.CORE_MODULES, ...builder.TURBO_MODULES], 0),
+        'this.__exports = { parseRoute, createTurboEngine };'
+    ].join('\n');
+
+    const withUiMgrCode = [
+        "'use strict';",
+        builder.assembleModules([...builder.CORE_MODULES, ...builder.TURBO_MODULES, ...builder.UI_FRAMEWORK_MODULES], 0),
+        'this.__exports = { parseRoute, createTurboEngine, createUiManager };'
+    ].join('\n');
+
+    function makeMockDomEnv(initialUrl) {
+        class MockEl {
+            constructor(tag, opts = {}) {
+                this.nodeType = 1;
+                this.tagName = tag.toUpperCase();
+                this.id = opts.id || '';
+                this.className = opts.className || '';
+                this._attrs = Object.assign({}, opts.attrs || {});
+                if (this.id) this._attrs.id = this.id;
+                this.style = {};
+                this.childNodes = [];
+                this.parentNode = null;
+                this.textContent = opts.textContent || '';
+                this.innerHTML = '';
+                this.src = this._attrs.src || '';
+                this.classList = {
+                    contains: (c) => this.className.split(/\s+/).filter(Boolean).includes(c),
+                    add: (c) => { if (!this.classList.contains(c)) this.className = (this.className + ' ' + c).trim(); },
+                    remove: (c) => { this.className = this.className.split(/\s+/).filter((x) => x && x !== c).join(' '); }
+                };
+            }
+            get firstChild() { return this.childNodes[0] || null; }
+            get isConnected() { let c = this; while (c) { if (c === html) return true; c = c.parentNode; } return false; }
+            setAttribute(k, v) { this._attrs[k] = String(v); if (k === 'id') this.id = String(v); }
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null; }
+            hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k); }
+            removeAttribute(k) { delete this._attrs[k]; }
+            appendChild(c) {
+                if (c.tagName === '#FRAGMENT') { c.childNodes.slice().forEach((n) => this.appendChild(n)); return c; }
+                if (c.parentNode) { const i = c.parentNode.childNodes.indexOf(c); if (i >= 0) c.parentNode.childNodes.splice(i, 1); }
+                c.parentNode = this; this.childNodes.push(c); return c;
+            }
+            insertBefore(c, ref) {
+                if (c.parentNode) { const i = c.parentNode.childNodes.indexOf(c); if (i >= 0) c.parentNode.childNodes.splice(i, 1); }
+                c.parentNode = this;
+                const i = this.childNodes.indexOf(ref);
+                if (i >= 0) this.childNodes.splice(i, 0, c); else this.childNodes.push(c);
+                return c;
+            }
+            replaceChildren(...nodes) { this.childNodes = []; nodes.forEach((n) => this.appendChild(n)); }
+            remove() { if (this.parentNode) { const i = this.parentNode.childNodes.indexOf(this); if (i >= 0) this.parentNode.childNodes.splice(i, 1); this.parentNode = null; } }
+            addEventListener() {}
+            matches(sel) {
+                return sel.split(',').map((s) => s.trim()).some((p) => {
+                    if (p === 'style[data-sp-site-style="1"]') return this.tagName === 'STYLE' && this.getAttribute('data-sp-site-style') === '1';
+                    if (p === 'link[data-sp-site-link="1"]') return this.tagName === 'LINK' && this.getAttribute('data-sp-site-link') === '1';
+                    if (p === 'link[rel="stylesheet"]') return this.tagName === 'LINK' && this.getAttribute('rel') === 'stylesheet';
+                    if (p === 'span[data-sp-script-slot]') return this.tagName === 'SPAN' && this.hasAttribute('data-sp-script-slot');
+                    if (p.startsWith('#')) return this.id === p.slice(1);
+                    if (p.startsWith('.')) return this.classList.contains(p.slice(1));
+                    return p.toUpperCase() === this.tagName;
+                });
+            }
+            closest(sel) { let c = this; while (c) { if (c.matches(sel)) return c; c = c.parentNode; } return null; }
+            querySelector(sel) { const a = this.querySelectorAll(sel); return a.length ? a[0] : null; }
+            querySelectorAll(sel) {
+                const out = [];
+                const walk = (n) => { for (const c of n.childNodes) { if (c.nodeType === 1) { if (sel === '*' || c.matches(sel)) out.push(c); walk(c); } } };
+                walk(this);
+                return out;
+            }
+        }
+
+        const html = new MockEl('html');
+        const head = new MockEl('head');
+        const body = new MockEl('body');
+        html.appendChild(head);
+        html.appendChild(body);
+        head.appendChild(new MockEl('style', { textContent: '.site-old{background:#fff}' }));
+        body.appendChild(new MockEl('div', { id: 'main', textContent: 'INDEX_INIT' }));
+
+        const u0 = new URL(initialUrl);
+        const locObj = { origin: u0.origin, href: u0.href, pathname: u0.pathname, search: u0.search, hash: u0.hash };
+        const doc = {
+            title: 'Init',
+            documentElement: html,
+            head,
+            body,
+            createElement: (t) => new MockEl(t),
+            createDocumentFragment: () => new MockEl('#FRAGMENT'),
+            adoptNode: (n) => n,
+            getElementById: (id) => html.querySelector('#' + id),
+            querySelector: (sel) => html.querySelector(sel),
+            querySelectorAll: (sel) => html.querySelectorAll(sel),
+            addEventListener: () => {}
+        };
+
+        class MockDOMParser {
+            parseFromString(htmlStr) {
+                const h = new MockEl('head');
+                const b = new MockEl('body');
+                if (htmlStr.includes('THREAD_PAGE')) {
+                    h.appendChild(new MockEl('style', { textContent: '.thread-site{color:#000}' }));
+                    b.appendChild(new MockEl('div', { id: 'main', textContent: 'THREAD_BODY' }));
+                } else {
+                    h.appendChild(new MockEl('style', { textContent: '.read-site{color:#111}' }));
+                    b.appendChild(new MockEl('div', { id: 'main', textContent: 'READ_BODY' }));
+                }
+                return {
+                    title: htmlStr.includes('THREAD_PAGE') ? 'Thread 9' : 'Read 100',
+                    head: h,
+                    body: b,
+                    createElement: (t) => new MockEl(t),
+                    getElementById: (id) => b.querySelector('#' + id),
+                    querySelector: (sel) => h.querySelector(sel) || b.querySelector(sel),
+                    querySelectorAll: (sel) => [...h.querySelectorAll(sel), ...b.querySelectorAll(sel)]
+                };
+            }
+        }
+
+        async function mockFetch(urlStr) {
+            const payload = urlStr.includes('thread.php')
+                ? '<html><body><div id="main">THREAD_PAGE</div></body></html>'
+                : '<html><body><div id="main">READ_PAGE</div></body></html>';
+            const buf = new TextEncoder().encode(payload).buffer;
+            return {
+                ok: true, status: 200, url: urlStr,
+                headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'text/html; charset=utf-8' : '') },
+                arrayBuffer: async () => buf
+            };
+        }
+
+        const win = {
+            location: locObj,
+            scrollY: 0,
+            scrollTo: () => {},
+            history: {
+                replaceState: () => {},
+                pushState: (_s, _t, url) => {
+                    const u = new URL(url, locObj.origin);
+                    locObj.href = u.href; locObj.pathname = u.pathname; locObj.search = u.search; locObj.hash = u.hash;
+                }
+            },
+            addEventListener: () => {}
+        };
+
+        return {
+            MockEl, html, head, body, doc, win,
+            sandbox: {
+                console, setTimeout, clearTimeout, URL, URLSearchParams, TextDecoder, AbortController,
+                DOMParser: MockDOMParser,
+                fetch: mockFetch,
+                document: doc,
+                window: win
+            }
+        };
+    }
+
+    // 1. Standalone TurboEngine (ZERO ui/ or app/ code loaded!) + third-party custom UI adapter + customSwap escape hatch
+    const env1 = makeMockDomEnv('https://spring-plus.net/index.php');
+    const customStyle = new env1.MockEl('style', { id: 'third-party-ui-style', attrs: { 'data-sp-ui-style': '1' }, textContent: 'body{background:#123}' });
+    env1.html.appendChild(customStyle);
+    const floatingDock = new env1.MockEl('div', { id: 'third-party-dock', textContent: 'DOCK' });
+    env1.body.appendChild(floatingDock);
+
+    vm.createContext(env1.sandbox);
+    vm.runInContext(standaloneTurboCode, env1.sandbox);
+    const { createTurboEngine } = env1.sandbox.__exports;
+
+    const hookTrace = [];
+    const turbo1 = createTurboEngine();
+    turbo1.use({
+        getPersistentNodes: () => [floatingDock],
+        onProgress: (pct) => hookTrace.push(`progress:${pct}`),
+        onBeforeSwap: (ctx) => hookTrace.push(`beforeSwap:${ctx.prevRoute.name}->${ctx.route.name}`),
+        onRouteChange: (ctx) => hookTrace.push(`routeChange:${ctx.route.name}`),
+        onHeadStylesSynced: () => hookTrace.push('headStylesSynced'),
+        onTransformIncoming: (ctx) => {
+            hookTrace.push(`transform:${ctx.route.name}`);
+            const m = ctx.body.querySelector('#main');
+            if (m) m.setAttribute('data-custom-ui', '1');
+        },
+        onAfterSwap: (ctx) => hookTrace.push(`afterSwap:${ctx.route.name}`),
+        onAfterHydrate: (ctx) => hookTrace.push(`afterHydrate:${ctx.route.name}`),
+        customSwap(ctx) {
+            if (ctx.route.name !== 'read') return false;
+            hookTrace.push('customSwap:read');
+            const spaRoot = ctx.document.createElement('div');
+            spaRoot.id = 'custom-spa-read-view';
+            spaRoot.textContent = 'CUSTOM_COMPONENT_TREE';
+            ctx.document.body.replaceChildren(spaRoot, floatingDock);
+            return true;
+        }
+    });
+    turbo1.start();
+
+    await turbo1.navigate('https://spring-plus.net/thread.php?fid-9.html', { pushHistory: true });
+    assert.deepStrictEqual(hookTrace, [
+        'progress:35', 'progress:85', 'beforeSwap:index->thread', 'routeChange:thread',
+        'headStylesSynced', 'transform:thread', 'afterSwap:thread', 'afterHydrate:thread', 'progress:100'
+    ], 'TurboEngine invokes UI lifecycle hooks in strict zero-flash order without any dark-mode code loaded');
+    assert.ok(env1.doc.getElementById('third-party-ui-style'), 'UI style marked data-sp-ui-style="1" is preserved across swaps');
+    assert.ok(env1.doc.getElementById('third-party-dock'), 'persistent UI widget survives body.replaceChildren');
+    assert.strictEqual(env1.doc.getElementById('main').getAttribute('data-custom-ui'), '1', 'in-memory transform applied before mount');
+
+    // Hybrid route takeover via customSwap on read.php
+    await turbo1.navigate('https://spring-plus.net/read.php?tid-100.html', { pushHistory: true });
+    assert.ok(hookTrace.includes('customSwap:read'), 'customSwap escape hatch intercepts read.php route');
+    assert.strictEqual(env1.doc.getElementById('custom-spa-read-view').textContent, 'CUSTOM_COMPONENT_TREE');
+    assert.ok(env1.doc.getElementById('third-party-dock'), 'persistent dock preserved in customSwap view');
+
+    // 2. UiManager route-scoped component mount/unmount/update lifecycle with a swappable minimal theme
+    const env2 = makeMockDomEnv('https://spring-plus.net/index.php');
+    vm.createContext(env2.sandbox);
+    vm.runInContext(withUiMgrCode, env2.sandbox);
+    const { createTurboEngine: createTurbo2, createUiManager } = env2.sandbox.__exports;
+
+    const events = [];
+    const mockTheme = {
+        id: 'minimal-light',
+        bootStart: (ctx) => events.push(`theme.boot:${ctx.route.name}`),
+        applyRoot: (r) => events.push(`theme.root:${r.name}`),
+        onHeadStylesSynced: () => events.push('theme.styles'),
+        sync: (ctx) => events.push(`theme.sync:${ctx.route.name}`)
+    };
+    const threadOnlyComp = {
+        id: 'thread-only',
+        routes: ['thread'],
+        mount: (ctx) => events.push(`threadComp.mount:${ctx.route.fid}`),
+        update: () => events.push('threadComp.update'),
+        unmount: () => events.push('threadComp.unmount')
+    };
+    const globalComp = {
+        id: 'global-comp',
+        routes: '*',
+        mount: (ctx) => events.push(`globalComp.mount:${ctx.route.name}`),
+        update: () => events.push('globalComp.update'),
+        unmount: () => events.push('globalComp.unmount')
+    };
+
+    const turbo2 = createTurbo2();
+    const ui2 = createUiManager({ turbo: turbo2, theme: mockTheme, components: [threadOnlyComp, globalComp] });
+    ui2.bootStart();
+    ui2.mountInitial();
+    assert.ok(events.includes('theme.boot:index') && events.includes('globalComp.mount:index'));
+    assert.ok(!events.some((e) => e.startsWith('threadComp.mount')), 'thread-only component does not mount on index.php');
+
+    await turbo2.navigate('https://spring-plus.net/thread.php?fid-9.html', { pushHistory: true });
+    assert.ok(events.includes('threadComp.mount:9'), 'thread-only component mounts on thread.php?fid-9');
+
+    await turbo2.navigate('https://spring-plus.net/read.php?tid-100.html', { pushHistory: true });
+    assert.ok(events.includes('threadComp.unmount'), 'thread-only component cleanly unmounts when leaving thread.php');
+
+    const beforeSyncLen = events.length;
+    ui2.syncAll();
+    const syncEvents = events.slice(beforeSyncLen);
+    assert.deepStrictEqual(syncEvents, ['theme.sync:read', 'globalComp.update'], 'syncAll updates only active theme & matching components');
+
+    console.log('[PASS] Suite 7: Standalone decoupled TurboEngine (0 UI deps), customSwap & UiManager route-scoped components');
+}
+
 (async () => {
     runStaticAudit();
     runPerfAndModColumnTests();
@@ -1501,7 +1771,8 @@ function runBrokenImageTests() {
     runStylesheetCompilerTests();
     await runTurboNavigationTests();
     runBrokenImageTests();
-    console.log('\nALL 6 SPRING_PLUS_DARK TEST SUITES PASSED!');
+    await runDecoupledTurboAndUiManagerTests();
+    console.log('\nALL 7 SPRING_PLUS_DARK TEST SUITES PASSED!');
 })().catch((err) => {
     console.error(err);
     process.exit(1);
