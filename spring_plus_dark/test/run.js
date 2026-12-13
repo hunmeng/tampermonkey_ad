@@ -1361,6 +1361,20 @@ async function runTurboNavigationTests() {
     await new Promise((r) => setTimeout(r, 40));
     assert.strictEqual(locObj.href, 'https://www.spring-plus.net/thread.php?fid-48.html.html.html', 'http + apex host normalized to current https www host cleanly');
 
+    // R2. 分页「Go」输入框回车：站点内联 location= 跳转改走 Turbo（越界页码按 N 截断）
+    const goInput = new MockEl('input', { attrs: { type: 'text', size: '3', onkeydown: "javascript: if(event.keyCode==13){var value = parseInt(this.value); var page=(value>10525) ? 10525 : value; location='thread.php?fid-9-page-'+page+'.html'; return false;}" } });
+    goInput.value = '99999';
+    bodyEl.appendChild(goInput);
+    let goPrevented = false, goStopped = false;
+    assert.ok((docListeners.keydown || []).length > 0, 'pager Go keydown listener bound');
+    (docListeners.keydown || []).forEach((fn) => fn({ target: goInput, key: 'Enter', keyCode: 13, defaultPrevented: false, preventDefault() { goPrevented = true; }, stopImmediatePropagation() { goStopped = true; } }));
+    assert.strictEqual(goPrevented && goStopped, true, 'pager Go Enter MUST be intercepted (no full-page white flash)');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(locObj.href, 'https://www.spring-plus.net/thread.php?fid-9-page-10525.html', 'Go page clamped to max & navigated via Turbo');
+    let goTypingPrevented = false;
+    (docListeners.keydown || []).forEach((fn) => fn({ target: goInput, key: '5', keyCode: 53, defaultPrevented: false, preventDefault() { goTypingPrevented = true; } }));
+    assert.strictEqual(goTypingPrevented, false, 'normal typing in Go input untouched');
+
     // S. Hover prefetch warms body scripts; leaving a page while its slow widget script is still loading
     //    must cancel that replay (no old-page code on the new page, hooks restored, new page's slots untouched)
     const linkSlow = new MockEl('a', { attrs: { href: 'read.php?tid-777.html' }, textContent: '慢挂件帖' });

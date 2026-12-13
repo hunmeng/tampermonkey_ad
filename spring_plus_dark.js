@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         南+ 深色模式
 // @namespace    http://tampermonkey.net/
-// @version      1.0.0
+// @version      1.0.1
 // @description  为 spring-plus.net Spring-Plus / south-plus.net South-Plus（南+ Pu!mdHd colorImagination 主题）打造的极致流畅、零白闪全站深色模式：内置悬停预加载 + 无刷新无缝切页（彻底根治跨页白屏闪烁并大幅提速）、极简高性能 CSS 引擎（零 GPU 滤镜/零 :has()/零流式监听卡顿）、规则级自动暗化全站子页（u.php/设置/消息/搜索）、首帧原生 CSS 替换全部白底图标、宽屏自适应、现代胶囊分页、空版主列折叠、失效图片兜底与板块公告/置顶帖自动收起及本地记忆。
 // @author       hunmeng
 // @github       https://github.com/hunmeng/tampermonkey_ad
@@ -11,6 +11,26 @@
 // @match        *://*.spring-plus.net/*
 // @match        *://south-plus.net/*
 // @match        *://*.south-plus.net/*
+// @match        *://*.east-plus.net/*
+// @match        *://east-plus.net/*
+// @match        *://*.south-plus.org/*
+// @match        *://south-plus.org/*
+// @match        *://*.white-plus.net/*
+// @match        *://white-plus.net/*
+// @match        *://*.north-plus.net/*
+// @match        *://north-plus.net/*
+// @match        *://*.level-plus.net/*
+// @match        *://level-plus.net/*
+// @match        *://*.soul-plus.net/*
+// @match        *://soul-plus.net/*
+// @match        *://*.snow-plus.net/*
+// @match        *://snow-plus.net/*
+// @match        *://*.summer-plus.net/*
+// @match        *://summer-plus.net/*
+// @match        *://*.blue-plus.net/*
+// @match        *://blue-plus.net/*
+// @match        *://*.imoutolove.me/*
+// @match        *://imoutolove.me/*
 // @run-at       document-start
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -303,6 +323,33 @@
         // 仅同页 hash 跳转交给浏览器原生平滑滚动
         if (urlObj.pathname === window.location.pathname && urlObj.search === window.location.search && urlObj.hash) return null;
         return urlObj;
+    }
+
+    // PHPWind 分页「Go」输入框：onkeydown="if(event.keyCode==13){var value=parseInt(this.value);
+    // var page=(value>N) ? N : value; location='thread.php?fid-9-page-'+page+'.html'; return false;}"
+    // 解析内联跳转表达式，算出目标 URL（只认 '字面量' + page/value 拼接，其他写法返回 null 交还站点）
+    function getPageJumpTurboUrl(input) {
+        if (!input || input.tagName !== 'INPUT' || !input.getAttribute) return null;
+        const code = input.getAttribute('onkeydown') || input.getAttribute('onkeypress') || input.getAttribute('onkeyup') || '';
+        const m = code.match(/location(?:\.href)?\s*=\s*((?:'[^']*'|"[^"]*"|\w+)(?:\s*\+\s*(?:'[^']*'|"[^"]*"|\w+))*)\s*;?/);
+        if (!m) return null;
+        let page = parseInt(String(input.value || '').trim(), 10);
+        if (!(page >= 1)) page = 1;
+        const maxM = code.match(/value\s*>\s*(\d+)\s*\)?\s*\?/);
+        if (maxM) page = Math.min(page, parseInt(maxM[1], 10) || page);
+        const parts = m[1].split(/\s*\+\s*/);
+        let raw = '';
+        for (let i = 0; i < parts.length; i++) {
+            const p = parts[i];
+            if (/^['"]/.test(p)) raw += p.slice(1, -1);
+            else if (p === 'page' || p === 'value') raw += String(page);
+            else return null;
+        }
+        if (!raw) return null;
+        let urlObj = null;
+        try { urlObj = new URL(raw.replace(/&amp;/gi, '&'), window.location.href); } catch (_) { return null; }
+        normalizeSameSiteHost(urlObj);
+        return isTurboEligibleUrl(urlObj) ? urlObj : null;
     }
 
     function decodeHtmlBuffer(buffer, contentType) {
@@ -1668,6 +1715,20 @@
                 e.preventDefault();
                 navigate(urlObj.href, { pushHistory: true, restoreScrollY: null });
             }, false);
+
+            // 2b. 分页「Go」输入框回车（站点内联 location= 跳转会整页白闪）-> 捕获阶段改走 Turbo
+            document.addEventListener('keydown', (e) => {
+                if (!isEnabled() || e.defaultPrevented) return;
+                if (!(e.key === 'Enter' || e.keyCode === 13) || e.isComposing) return;
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                const urlObj = getPageJumpTurboUrl(e.target);
+                if (!urlObj) return;
+                e.preventDefault();
+                if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+                else if (typeof e.stopPropagation === 'function') e.stopPropagation();
+                if (e.target.blur) e.target.blur();
+                navigate(urlObj.href, { pushHistory: true, restoreScrollY: null });
+            }, true);
 
             // 3. 表单提交清空预取缓存；search.php 走 Turbo 无闪提交
             document.addEventListener('submit', (e) => {

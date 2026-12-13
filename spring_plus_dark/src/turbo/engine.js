@@ -632,6 +632,20 @@ function createTurboEngine(options) {
             navigate(urlObj.href, { pushHistory: true, restoreScrollY: null });
         }, false);
 
+        // 2b. 分页「Go」输入框回车（站点内联 location= 跳转会整页白闪）-> 捕获阶段改走 Turbo
+        document.addEventListener('keydown', (e) => {
+            if (!isEnabled() || e.defaultPrevented) return;
+            if (!(e.key === 'Enter' || e.keyCode === 13) || e.isComposing) return;
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            const urlObj = getPageJumpTurboUrl(e.target);
+            if (!urlObj) return;
+            e.preventDefault();
+            if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+            else if (typeof e.stopPropagation === 'function') e.stopPropagation();
+            if (e.target.blur) e.target.blur();
+            navigate(urlObj.href, { pushHistory: true, restoreScrollY: null });
+        }, true);
+
         // 3. 表单提交清空预取缓存；search.php 走 Turbo 无闪提交
         document.addEventListener('submit', (e) => {
             cache.clear();

@@ -108,6 +108,33 @@ function getAnchorTurboUrl(anchor, route) {
     return urlObj;
 }
 
+// PHPWind 分页「Go」输入框：onkeydown="if(event.keyCode==13){var value=parseInt(this.value);
+// var page=(value>N) ? N : value; location='thread.php?fid-9-page-'+page+'.html'; return false;}"
+// 解析内联跳转表达式，算出目标 URL（只认 '字面量' + page/value 拼接，其他写法返回 null 交还站点）
+function getPageJumpTurboUrl(input) {
+    if (!input || input.tagName !== 'INPUT' || !input.getAttribute) return null;
+    const code = input.getAttribute('onkeydown') || input.getAttribute('onkeypress') || input.getAttribute('onkeyup') || '';
+    const m = code.match(/location(?:\.href)?\s*=\s*((?:'[^']*'|"[^"]*"|\w+)(?:\s*\+\s*(?:'[^']*'|"[^"]*"|\w+))*)\s*;?/);
+    if (!m) return null;
+    let page = parseInt(String(input.value || '').trim(), 10);
+    if (!(page >= 1)) page = 1;
+    const maxM = code.match(/value\s*>\s*(\d+)\s*\)?\s*\?/);
+    if (maxM) page = Math.min(page, parseInt(maxM[1], 10) || page);
+    const parts = m[1].split(/\s*\+\s*/);
+    let raw = '';
+    for (let i = 0; i < parts.length; i++) {
+        const p = parts[i];
+        if (/^['"]/.test(p)) raw += p.slice(1, -1);
+        else if (p === 'page' || p === 'value') raw += String(page);
+        else return null;
+    }
+    if (!raw) return null;
+    let urlObj = null;
+    try { urlObj = new URL(raw.replace(/&amp;/gi, '&'), window.location.href); } catch (_) { return null; }
+    normalizeSameSiteHost(urlObj);
+    return isTurboEligibleUrl(urlObj) ? urlObj : null;
+}
+
 function decodeHtmlBuffer(buffer, contentType) {
     let charset = 'utf-8';
     const ctMatch = (contentType || '').match(/charset\s*=\s*([^\s;]+)/i);
