@@ -52,6 +52,11 @@
 
 ## 常见问题
 
+- **直接输入网址、新标签页打开或按 F5 刷新时，会先闪一下原站白屏？** 这是 Chrome（Manifest V3）下 Tampermonkey v5+ 默认的 `Content Script API` 采用异步拉取脚本导致的（站内点击链接走无刷新切页不受影响）。如需彻底消除整页打开/刷新白闪：
+  1. 打开 `chrome://extensions` → 找到 **Tampermonkey** → **详情**，开启 **允许用户脚本**（旧版 Chrome 在扩展页右上角开启 **开发者模式**）。
+  2. 打开 Tampermonkey 管理面板 → **设置** → 顶部「配置模式」选 **高级** → 滚到左侧 **安全** 栏 → 将 **`Content Script API`** 切换为 **`UserScripts API Dynamic`**，重开标签页即可。
+
+  ![Tampermonkey 设置 Content Script API 为 UserScripts API Dynamic](https://raw.githubusercontent.com/hunmeng/tampermonkey_ad/main/spring_plus_dark/docs/dynamic_api.png)
 - **某个页面切换后显示不正常？** 在油猴菜单关闭「🚀 无闪极速切页」，即可回到浏览器原生的整页跳转；其余深色效果不受影响。
 - **想临时看原版浅色页面？** 左键点一下右下角悬浮按钮，或按 `Alt + Shift + D`。
 - **只想在系统深色时启用？** 在设置面板把「深色模式」改为「跟随系统」。

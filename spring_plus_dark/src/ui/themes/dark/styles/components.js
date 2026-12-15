@@ -2,6 +2,9 @@ function buildComponentsCss() {
     const D = 'html[data-sp-dark="1"]';
     const L = 'html[data-sp-dark="0"]';
     const M = `#${SETTINGS_MODAL_ID}`;
+    const W = ['background', 'background-color']
+        .flatMap((p) => [':#ffffff', ': #ffffff', ':#fff;', ': #fff;', ':white', ': white'].map((v) => `[style*="${p}${v}" i]`))
+        .join(',');
     return `
 /* 现代胶囊分页栏 */
 ${D} .pages{background:transparent!important;border:0!important;padding:0!important;margin:2px 0!important;height:auto!important;line-height:normal!important}
@@ -29,7 +32,7 @@ ${D} hr{border:0!important;border-top:1px solid var(--sp-border)!important;backg
 ${D} img.threadrss,${D} img.threadok,${D} img.threadno{filter:invert(.85) hue-rotate(180deg)!important}
 
 /* 属性与内联修正 */
-${D} [bgcolor]{background-color:var(--sp-bg-surface)!important}
+${D} [bgcolor],${D} :where(${W}){background-color:var(--sp-bg-surface)!important}
 ${D} font[color="#000000"],${D} font[color="#000"],${D} font[color="black"]{color:var(--sp-text-primary)!important}
 ${D} font[color="#FF0000"],${D} font[color="#ff0000"],${D} font[color="red"]{color:var(--sp-s1)!important}
 ${D} [data-sp-bg="surface"]{background-color:var(--sp-bg-surface)!important;background-image:none!important}
@@ -138,7 +141,12 @@ function buildMainCss() {
     return [buildBaseCss(), buildPagesCss(), buildComponentsCss()].join('\n');
 }
 
-function buildIframeCss(presetKey) {
+function buildIframeCss(presetKey, isEditor) {
     const v = (PRESETS[presetKey] || PRESETS.slate).vars;
-    return `html,body{color-scheme:dark;background:${v['--sp-bg-input']}!important;color:${v['--sp-text-primary']}!important}a{color:${v['--sp-link']}!important}`;
+    const bg = v['--sp-bg-input'], fg = v['--sp-text-primary'], bd = v['--sp-border-strong'];
+    let css = `html,body{color-scheme:dark!important;background:${bg}!important;color:${fg}!important}html{scrollbar-color:${bd} ${bg}}body{caret-color:${v['--sp-accent']}!important}a{color:${v['--sp-link']}!important}a:visited{color:${v['--sp-link-visited']}!important}::selection{background:rgba(88,166,255,.32)!important;color:#dce4f0!important}::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-track{background:${bg}}::-webkit-scrollbar-thumb{background:${bd};border-radius:6px;border:2px solid ${bg}}`;
+    if (isEditor) {
+        css += `html{margin:0!important;padding:0!important;height:100%!important}body{margin:0!important;padding:12px 14px!important;min-height:100%!important;box-sizing:border-box!important;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif!important;font-size:13.5px!important;line-height:1.7!important;overflow-wrap:break-word}.t,.t td,.t th{border:1px solid ${bd}!important;border-collapse:collapse!important}.t td,.t th{padding:4px 8px!important;min-width:24px}blockquote{background:${v['--sp-bg-elevated']}!important;border:1px solid ${v['--sp-border']}!important;border-left:3px solid ${v['--sp-accent']}!important;border-radius:6px!important;padding:8px 12px!important;margin:8px 0!important}pre,code{background:${v['--sp-bg-code']}!important;border:1px solid ${v['--sp-border']}!important;border-radius:4px!important;padding:2px 6px!important}hr{border:0!important;border-top:1px solid ${bd}!important;margin:10px 0!important}img{max-width:100%;height:auto;border:0}font[color="#000000"],font[color="#000"],font[color="black"]{color:${fg}!important}font[color="#FF0000"],font[color="#ff0000"],font[color="red"]{color:${v['--sp-s1']}!important}`;
+    }
+    return css;
 }

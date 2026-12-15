@@ -114,9 +114,16 @@ function createUiManager(options) {
 
     function bootStart() {
         const trace = createPerfTrace('boot (document-start)');
+        if (trace.enabled) {
+            trace.note('at', `${Math.round(perfNow())}ms`);
+            trace.note('rs', document.readyState || '');
+            trace.note('root', document.documentElement ? '1' : '0');
+            trace.note('body', document.body ? String(document.body.childNodes.length) : 'null');
+            trace.note('sheets', String(document.styleSheets ? document.styleSheets.length : 0));
+        }
         const ctx = makeCtx();
-        if (turbo && typeof turbo.bootStart === 'function') turbo.bootStart();
         if (theme && typeof theme.bootStart === 'function') theme.bootStart(ctx);
+        if (turbo && typeof turbo.bootStart === 'function') turbo.bootStart();
         trace.lap('theme');
         for (let i = 0; i < components.length; i++) {
             const comp = components[i];

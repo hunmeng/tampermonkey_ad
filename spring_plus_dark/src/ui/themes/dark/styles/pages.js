@@ -194,13 +194,7 @@ ${D} .readbot li a:hover,${D} .tipad .fr a:hover{background:var(--sp-bg-hover)!i
 ${D} .dig,${D} .down{background:var(--sp-bg-elevated)!important;color:var(--sp-text-primary)!important;border:1px solid var(--sp-border-strong)!important;border-radius:6px!important}
 ${D} .smalltxt a,${D} .f10 a,${D} .gray a,${D} .gray2 a,${D} .gray3 a,${D} .a2,${D} .a2:link,${D} #footer a{color:var(--sp-link-soft)!important}
 ${D} .black{color:var(--sp-text-primary)!important}
-${D} .s1,${D} a.s1,${D} .s1 a{color:var(--sp-s1)!important}
-${D} .s2,${D} a.s2,${D} .s2 a{color:var(--sp-s2)!important}
-${D} .s3,${D} a.s3,${D} .s3 a{color:var(--sp-s3)!important}
-${D} .s4,${D} a.s4,${D} .s4 a{color:var(--sp-s4)!important}
-${D} .s5,${D} a.s5,${D} .s5 a{color:var(--sp-s5)!important}
-${D} .s6,${D} a.s6,${D} .s6 a{color:var(--sp-s6)!important}
-${D} .s7,${D} a.s7,${D} .s7 a{color:var(--sp-s7)!important}
+${[1, 2, 3, 4, 5, 6, 7].map((n) => `${D} .s${n},${D} a.s${n},${D} .s${n} a{color:var(--sp-s${n})!important}`).join('\n')}
 ${D} .s8,${D} a.s8,${D} .s8 a,${D} .link5{color:var(--sp-s8)!important}
 
 /* 引用、售价/隐藏内容、代码、提示、剧透与弹窗（.quote 头部与 .blockquote 正文无缝融合为一体化卡片，彻底消除按钮压字） */
@@ -224,8 +218,10 @@ ${D} [data-sp-title-row="1"]{height:auto!important;margin:10px 0 8px 205px!impor
 ${D} div.input[data-sp-title-wrap="1"],${D} [data-sp-title-wrap="1"]{float:none!important;background:transparent!important;background-image:none!important;border:0!important;box-shadow:none!important;padding:0!important;margin:0!important;width:100%!important;max-width:100%!important;height:auto!important;flex:1 1 auto!important;display:flex!important;align-items:center!important;gap:8px!important;box-sizing:border-box!important}
 ${D} [data-sp-title-wrap="1"]>span{float:none!important;padding:0!important;margin:0!important;display:inline-flex!important;align-items:center!important;flex-shrink:0!important}
 ${D} [data-sp-title-wrap="1"] select{width:auto!important;min-width:108px!important;height:36px!important;padding:0 10px!important;margin:0!important;font-size:13px!important;border-radius:7px!important;box-sizing:border-box!important}
-${D} [data-sp-title-wrap="1"] input[name="atc_title"]{flex:1 1 auto!important;width:100%!important;max-width:100%!important;height:36px!important;padding:0 12px!important;margin:0!important;font-size:14px!important;background:var(--sp-bg-input)!important;color:var(--sp-text-title)!important;border:1px solid var(--sp-border-strong)!important;border-radius:7px!important;box-sizing:border-box!important}
-${D} [data-sp-title-wrap="1"] input[name="atc_title"]:focus{border-color:var(--sp-accent)!important;box-shadow:0 0 0 2px var(--sp-accent-soft)!important}
+${D} [data-sp-title-wrap="1"] input[name="atc_title"],${D} form[name="FORM"] input[name="atc_title"]{flex:1 1 auto!important;width:100%!important;max-width:100%!important;height:36px!important;padding:0 12px!important;margin:0!important;font-size:14px!important;background:var(--sp-bg-input)!important;color:var(--sp-text-title)!important;border:1px solid var(--sp-border-strong)!important;border-radius:7px!important;box-sizing:border-box!important}
+${D} [data-sp-title-wrap="1"] input[name="atc_title"]:focus,${D} form[name="FORM"] input[name="atc_title"]:focus{border-color:var(--sp-accent)!important;box-shadow:0 0 0 2px var(--sp-accent-soft)!important}
+${D} #editor-main,${D} .editor-mwidth,${D} #editor-side,${D} #post-option,${D} #attach{background:transparent!important;color:var(--sp-text-primary)!important}
+${D} #menu_editor{background:var(--sp-bg-elevated)!important;color:var(--sp-text-primary)!important}
 ${D} #editor-side{margin-top:10px!important}
 ${D} #editor-content{position:relative!important;display:block!important;width:100%!important;padding:34px 0 0!important;margin:10px 0 0!important;background:transparent!important;border:0!important;box-sizing:border-box!important}
 ${D} #editor-tab{position:absolute!important;top:4px!important;left:0!important;right:auto!important;bottom:auto!important;float:none!important;display:inline-flex!important;align-items:flex-end!important;gap:6px!important;width:auto!important;height:30px!important;background:transparent!important;border:0!important;padding:0!important;margin:0!important;z-index:3!important}
@@ -259,7 +255,9 @@ ${EB} :is(#wy_insertimage,#wy_media,#wy_sale,#wy_quote,#wy_code,#wy_post,#wy_sel
 ${EB} img[src*="c_editor/resize_"]{width:16px!important;height:16px!important;padding:5px 6px!important;margin:0!important;background:var(--sp-bg-elevated)!important;border:1px solid var(--sp-border-strong)!important;border-radius:6px!important;box-sizing:content-box!important}
 ${EB} img[src*="c_editor/resize_"]:hover{background:var(--sp-bg-hover)!important;border-color:var(--sp-accent)!important}
 ${D} #editor-content .wysiwyg,${D} .wysiwyg{display:block!important;width:100%!important;padding:0!important;background:var(--sp-bg-input)!important;border:1px solid var(--sp-border-strong)!important;border-top:0!important;border-radius:0 0 8px 8px!important;overflow:hidden!important;box-sizing:border-box!important}
-${D} .wysiwyg textarea,${D} textarea#textarea.textareaie6{background:var(--sp-bg-input)!important;color:var(--sp-text-primary)!important;border:0!important;border-radius:0!important;padding:12px 14px!important;font-size:13.5px!important;line-height:1.7!important;box-sizing:border-box!important}
+${D} .wysiwyg textarea,${D} textarea#textarea.textareaie6{width:100%!important;background:var(--sp-bg-input)!important;color:var(--sp-text-primary)!important;border:0!important;border-radius:0!important;padding:12px 14px!important;font-size:13.5px!important;line-height:1.7!important;box-sizing:border-box!important}
+${D} #htmlarea,${D} .wysiwyg .htmlarea,${D} #htmlarea iframe,${D} .wysiwyg iframe{width:100%!important;margin:0!important;padding:0!important;border:0!important;background:var(--sp-bg-input)!important;box-sizing:border-box!important}
+${D} #htmlarea iframe,${D} .wysiwyg iframe{color-scheme:dark!important;vertical-align:top!important}
 ${D} #post-option span{display:inline-flex!important;align-items:center!important;gap:5px!important;min-height:26px!important;line-height:1.2!important;vertical-align:middle!important}
 ${D} tr.tr3 .editor-mwidth>div>div:not(#attsize){display:flex!important;align-items:center!important;flex-wrap:wrap!important;gap:6px!important;margin:5px 0!important}
 ${D} .editor-mwidth select,${D} #attach select{width:auto!important;min-width:108px!important;height:30px!important;padding:0 10px!important;font-size:12.5px!important;border-radius:6px!important;box-sizing:border-box!important}
@@ -276,7 +274,7 @@ ${D} .spoiler,${D} [data-sp-spoiler="1"]{background:var(--sp-spoiler-bg)!importa
 ${D} .spoiler:hover,${D} [data-sp-spoiler="1"]:hover{color:var(--sp-text-primary)!important}
 ${D} .blockBTN>div,${D} #peacemakerconfig>div,${D} .blackListPlan,${D} .dropdown-content,${D} .menu,${D} .pw_menu,${D} .popout,${D} #pw_menu,${D} #menu_show{background:var(--sp-bg-elevated)!important;color:var(--sp-text-primary)!important;border:1px solid var(--sp-border-strong)!important;border-radius:8px!important;box-shadow:0 8px 24px rgba(0,0,0,.45)!important}
 ${D} .menu .bor{border:0!important;padding:0!important;background:transparent!important}
-${D} .menu .bor table,${D} .menu .bor td{background:transparent!important;color:var(--sp-text-primary)!important}
+${D} .menu .bor table,${D} .menu .bor td,${D} #pw_menu table,${D} #pw_menu td{background:transparent!important;color:var(--sp-text-primary)!important}
 ${D} .menu .face{background:var(--sp-bg-header)!important;background-image:none!important;border-bottom:1px solid var(--sp-border)!important;border-radius:7px 7px 0 0!important;padding:6px 8px 0!important;height:28px!important;box-sizing:border-box!important;color:var(--sp-text-secondary)!important}
 ${D} .menu .face div{color:var(--sp-text-secondary)!important;background:transparent!important;background-image:none!important;border-radius:5px 5px 0 0!important;height:21px!important;line-height:21px!important;padding:0!important;box-sizing:border-box!important;font-size:12px!important}
 ${D} .menu .face div.lian{background:var(--sp-bg-surface)!important;background-image:none!important;color:var(--sp-accent)!important;font-weight:600!important}

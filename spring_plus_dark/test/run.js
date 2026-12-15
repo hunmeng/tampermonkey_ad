@@ -15,6 +15,7 @@ const source = fs.readFileSync(builtScriptPath, 'utf8');
 function runStaticAudit() {
     assert.ok(source.includes('// @match        *://*.spring-plus.net/*'), 'matches spring-plus.net');
     assert.ok(source.includes('// @match        *://*.south-plus.net/*'), 'matches south-plus.net');
+    assert.ok(source.includes('// @sandbox      DOM'), 'declares @sandbox DOM for faster isolated-world document-start injection');
     assert.ok(source.includes('// [module] core/router.js'), 'built bundle contains core/router.js');
     assert.ok(source.includes('// [module] turbo/engine.js'), 'built bundle contains turbo/engine.js');
     assert.ok(source.includes('// [module] ui/manager.js'), 'built bundle contains ui/manager.js');
@@ -214,6 +215,11 @@ function runPerfAndModColumnTests() {
     content.appendChild(populatedModCat.wrap);
     doc.body.appendChild(content);
 
+    const colorbox = new MockElement('div', { id: 'colorbox' });
+    const swatch = new MockElement('div', { style: { backgroundColor: '#FFFF00' } });
+    colorbox.appendChild(swatch);
+    doc.body.appendChild(colorbox);
+
     for (let i = 0; i < 3000; i++) doc.body.appendChild(new MockElement('td', { className: 'f_one' }));
 
     const sandbox = {
@@ -243,6 +249,7 @@ function runPerfAndModColumnTests() {
     assert.strictEqual(emptyModCat.thH.getAttribute('colspan'), '4', 'colspan adjusted 5 -> 4');
     assert.strictEqual(populatedModCat.tbl.getAttribute('data-sp-empty-mod'), null, 'populated mod table preserved');
     assert.strictEqual(populatedModCat.thH.getAttribute('colspan'), '5', 'populated colspan stays 5');
+    assert.strictEqual(swatch.getAttribute('data-sp-bg'), null, '#colorbox palette swatches MUST NOT be darkened');
 
     const fab = doc.getElementById('sp-dark-fab');
     fab.dispatchEvent('click');
@@ -266,6 +273,8 @@ function runPerfAndModColumnTests() {
     assert.ok(css.includes('html[data-sp-dark="1"][data-sp-path="index"] #main>.bdbA~.t tr.tr3>td.tal.y-style.e{height:126px!important;vertical-align:top!important;box-sizing:border-box!important}'), 'index 4-column dynamic widget reserves default dark height to prevent layout shift');
     assert.ok(css.includes('form[data-sp-search-form="1"]>div[style*="text-align"]{display:flex!important') && css.includes('gap:14px!important') && !css.includes('width:148px!important;min-width:128px!important;text-align:right!important'), 'search.php uses symmetric 2-column left-aligned layout & spaced submit/reset buttons');
     assert.ok(css.includes('#editor-button :is(#wy_bold,') && css.includes('c_editor/resize_0.gif') && css.includes('textarea#textarea.textareaie6'), 'post.php editor toolbar dark icon inversion & resize SVG rules present');
+    assert.ok(css.includes('#htmlarea,') && css.includes('#htmlarea iframe,') && css.includes('color-scheme:dark!important') && !/#htmlarea iframe[^{]*\{[^}]*display\s*:\s*block/i.test(css), 'post.php WYSIWYG #htmlarea/iframe styled dark with 100% width and color-scheme:dark without breaking display:none toggle');
+    assert.ok(css.includes('#editor-main,') && css.includes('form[name="FORM"] input[name="atc_title"]') && css.includes('[style*="background:#ffffff" i]'), 'frame-0 static dark CSS covers post.php containers, title input & inline white styles before DOMContentLoaded');
     assert.ok(css.includes('#editor-content{position:relative!important;display:block!important;width:100%!important;padding:34px 0 0!important') && css.includes('#editor-tab{position:absolute!important;top:4px!important;left:0!important') && css.includes('#editor-tool{position:absolute!important;top:4px!important;right:0!important') && css.includes('[data-sp-title-wrap="1"]') && css.includes('transform:scale(1.32)!important') && css.includes('box-sizing:content-box!important') && css.includes('i.sp-ed-break{flex-basis:100%!important') && css.includes('.editor-mwidth select,html[data-sp-dark="1"] #attach select{width:auto!important;min-width:108px!important'), 'post.php merges tab/tool onto single rail, centers toolbar rows, widens selects, and scales icons without clipping');
     assert.ok(css.includes('#breadcrumbs{display:flex!important;align-items:center!important;flex-wrap:nowrap!important;width:100%!important;height:36px!important') && css.includes('#breadcrumbs>span.crumbs-item:first-child{margin-right:8px!important}') && css.includes('#breadcrumbs img[src*="home"]{display:block!important;margin:0!important') && css.includes('#breadcrumbs .abtn{display:inline-flex!important;align-items:center!important'), '#breadcrumbs centers home icon (strips inline margin-top:6px), adds 8px gap, and uses 36px flex alignment');
     assert.ok(css.includes('#fav-fid{display:flex!important;align-items:center!important') && css.includes('div.h2{display:flex!important;align-items:center!important') && css.includes('.tiptop{display:flex!important;align-items:center!important') && css.includes('.tipad .readbot{order:1!important'), '#infobox hot-boards, read.php div.h2, .tiptop and .tipad/.readbot use flex vertical centering and pill spacing');
@@ -608,36 +617,37 @@ function runCollapsePersistenceTests() {
 // Suite 4: CSSOM Stylesheet Auto-Darkener & Fixed/Fluid Layout
 // ============================================================
 function runStylesheetCompilerTests() {
+    class MockStyle {
+        constructor() { this._props = {}; }
+        setProperty(k, v) { this._props[k] = v; }
+        getPropertyValue(k) { return this._props[k] || ''; }
+        removeProperty(k) { delete this._props[k]; }
+    }
+    class MockEl {
+        constructor(tag, id = '') {
+            this.nodeType = 1;
+            this.tagName = tag.toUpperCase();
+            this.id = id;
+            this._attrs = {};
+            if (id) this._attrs.id = id;
+            this.style = new MockStyle();
+            this.childNodes = [];
+            this.parentNode = null;
+            this.textContent = '';
+            this.innerHTML = '';
+        }
+        get isConnected() { return true; }
+        setAttribute(k, v) { this._attrs[k] = String(v); if (k === 'id') this.id = String(v); }
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null; }
+        removeAttribute(k) { delete this._attrs[k]; }
+        hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k); }
+        appendChild(c) { c.parentNode = this; this.childNodes.push(c); return c; }
+        addEventListener() {}
+        querySelector() { return null; }
+        querySelectorAll() { return []; }
+    }
+
     function runOn(urlStr) {
-        class MockStyle {
-            constructor() { this._props = {}; }
-            setProperty(k, v) { this._props[k] = v; }
-            getPropertyValue(k) { return this._props[k] || ''; }
-            removeProperty(k) { delete this._props[k]; }
-        }
-        class MockEl {
-            constructor(tag, id = '') {
-                this.nodeType = 1;
-                this.tagName = tag.toUpperCase();
-                this.id = id;
-                this._attrs = {};
-                if (id) this._attrs.id = id;
-                this.style = new MockStyle();
-                this.childNodes = [];
-                this.parentNode = null;
-                this.textContent = '';
-                this.innerHTML = '';
-            }
-            get isConnected() { return true; }
-            setAttribute(k, v) { this._attrs[k] = String(v); if (k === 'id') this.id = String(v); }
-            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null; }
-            removeAttribute(k) { delete this._attrs[k]; }
-            hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k); }
-            appendChild(c) { c.parentNode = this; this.childNodes.push(c); return c; }
-            addEventListener() {}
-            querySelector() { return null; }
-            querySelectorAll() { return []; }
-        }
 
         const docListeners = {};
         const html = new MockEl('html');
@@ -697,9 +707,10 @@ function runStylesheetCompilerTests() {
         const t0 = performance.now();
         vm.createContext(sandbox);
         vm.runInContext(source, sandbox, { filename: builtScriptPath });
+        const earlyAutoCss = (doc.getElementById('sp-dark-auto-css') || {}).textContent || '';
         doc.readyState = 'interactive';
         (docListeners.DOMContentLoaded || []).forEach((fn) => fn());
-        return { doc, html, elapsed: performance.now() - t0 };
+        return { doc, html, earlyAutoCss, elapsed: performance.now() - t0 };
     }
 
     const uRes = runOn('https://www.spring-plus.net/u.php');
@@ -707,6 +718,61 @@ function runStylesheetCompilerTests() {
     const autoEl = uRes.doc.getElementById('sp-dark-auto-css');
     const mainEl = uRes.doc.getElementById('sp-dark-mode-style');
     assert.ok(uRes.html.childNodes.indexOf(autoEl) < uRes.html.childNodes.indexOf(mainEl), 'auto CSS precedes main CSS');
+    assert.ok(uRes.earlyAutoCss.includes('html[data-sp-dark="1"] :where(#u-wrap,.u-panel)'), 'site stylesheets compiled during loading BEFORE DOMContentLoaded');
+
+    // Early document-start with documentElement === null (Tampermonkey Instant mode): recovers on readystatechange before DOMContentLoaded
+    {
+        const lateHtml = new MockEl('html');
+        const lateHead = new MockEl('head');
+        const lateBody = new MockEl('body');
+        lateHtml.appendChild(lateHead);
+        lateHtml.appendChild(lateBody);
+        const lateListeners = {};
+        const lateDoc = {
+            readyState: 'loading',
+            documentElement: null,
+            head: null,
+            body: null,
+            styleSheets: [],
+            createElement(t) { return new MockEl(t); },
+            getElementById(id) {
+                if (!this.documentElement) return null;
+                const find = (n) => {
+                    if (n.id === id) return n;
+                    for (const c of n.childNodes) { const r = find(c); if (r) return r; }
+                    return null;
+                };
+                return find(this.documentElement);
+            },
+            querySelector() { return null; },
+            querySelectorAll() { return []; },
+            addEventListener(t, fn) { if (!lateListeners[t]) lateListeners[t] = []; lateListeners[t].push(fn); }
+        };
+        const lateSb = {
+            console, setTimeout, clearTimeout, document: lateDoc,
+            window: {
+                location: { href: 'https://www.spring-plus.net/post.php?fid-9.html', pathname: '/post.php', search: '?fid-9.html' },
+                localStorage: { getItem: () => null, setItem: () => {} },
+                matchMedia: () => ({ matches: true, addEventListener: () => {} }),
+                addEventListener: () => {}
+            },
+            GM_getValue: (_k, d) => d, GM_setValue: () => {},
+            GM_registerMenuCommand: () => 1, GM_unregisterMenuCommand: () => {}
+        };
+        vm.createContext(lateSb);
+        vm.runInContext(source, lateSb, { filename: builtScriptPath });
+        lateDoc.documentElement = lateHtml;
+        lateDoc.head = lateHead;
+        lateDoc.body = lateBody;
+        lateDoc.styleSheets.push({
+            ownerNode: new MockEl('style'),
+            cssRules: [{ type: 1, selectorText: '#post-custom-box', style: { backgroundColor: 'rgb(255, 255, 255)' } }]
+        });
+        (lateListeners.readystatechange || []).forEach((fn) => fn());
+        assert.strictEqual(lateHtml.getAttribute('data-sp-dark'), '1', 'null documentElement at document-start recovers on readystatechange');
+        assert.ok(lateDoc.getElementById('sp-dark-mode-style'), 'main dark stylesheet injected on early recovery');
+        assert.ok((lateDoc.getElementById('sp-dark-auto-css') || {}).textContent.includes('#post-custom-box'), 'auto CSS compiles on early readystatechange before DOMContentLoaded');
+    }
 
     const autoCss = autoEl.textContent;
     assert.ok(autoCss.includes('html[data-sp-dark="1"] :where(#u-wrap,.u-panel)'));
@@ -887,6 +953,7 @@ async function runTurboNavigationTests() {
     const pushedHistory = [];
     const scrollLog = [];
     const docListeners = {};
+    const docCaptureListeners = {};
     const winListeners = {};
 
     const htmlEl = new MockEl('html');
@@ -954,14 +1021,22 @@ async function runTurboNavigationTests() {
                 titleRow.appendChild(titleBox);
                 main.appendChild(titleRow);
                 const editorMainEl = new MockEl('div', { id: 'editor-main' });
+                const editorTabEl = new MockEl('div', { id: 'editor-tab' });
+                editorTabEl.appendChild(new MockEl('span', { id: 'wy_windcode', textContent: 'WindCode' }));
+                editorTabEl.appendChild(new MockEl('span', { id: 'wy_htmlmode', textContent: '所见即所得' }));
+                editorMainEl.appendChild(editorTabEl);
                 const editorBtnEl = new MockEl('div', { id: 'editor-button' });
                 const btnSpan = new MockEl('span', { className: 'editor-button' });
                 btnSpan.appendChild(new MockEl('span', { id: 'wy_sell', textContent: '出售' }));
                 btnSpan.appendChild(new MockEl('span', { id: 'wy_bold', textContent: '粗体' }));
                 editorBtnEl.appendChild(btnSpan);
                 editorMainEl.appendChild(editorBtnEl);
+                const wysiwygEl = new MockEl('div', { className: 'wysiwyg' });
+                wysiwygEl.appendChild(new MockEl('textarea', { id: 'textarea' }));
+                editorMainEl.appendChild(wysiwygEl);
                 main.appendChild(editorMainEl);
-                main.appendChild(new MockEl('script', { textContent: 'window.editor = new window.WYSIWYD("textmode");' }));
+                const initMode = htmlStr.includes('POST_DEFAULT_WYSIWYG') ? 'wysiwyg' : 'textmode';
+                main.appendChild(new MockEl('script', { textContent: `window.editor = new window.WYSIWYD("${initMode}"); window.editor.init();` }));
                 wrap.appendChild(main);
                 b.appendChild(wrap);
             } else if (isU) {
@@ -1031,7 +1106,14 @@ async function runTurboNavigationTests() {
         getElementById: (id) => htmlEl.querySelector('#' + id),
         querySelector: (sel) => htmlEl.querySelector(sel),
         querySelectorAll: (sel) => htmlEl.querySelectorAll(sel),
-        addEventListener: (t, fn) => { if (!docListeners[t]) docListeners[t] = []; docListeners[t].push(fn); }
+        addEventListener: (t, fn, opts) => {
+            if (!docListeners[t]) docListeners[t] = [];
+            docListeners[t].push(fn);
+            if (opts === true || (opts && opts.capture === true)) {
+                if (!docCaptureListeners[t]) docCaptureListeners[t] = [];
+                docCaptureListeners[t].push(fn);
+            }
+        }
     };
 
     const win = {
@@ -1074,7 +1156,35 @@ async function runTurboNavigationTests() {
             respUrl = 'https://www.spring-plus.net/search.php?step=2&sid=99';
             bodyText = '<html><head></head><body><div id="wrapA"><div id="main">SEARCH_RESULTS_RPG</div></div></body></html>';
         } else if (urlStr.includes('wind_c_editor.js')) {
-            bodyText = 'window.WYSIWYD = function(m){ this._editMode = m; };';
+            bodyText = `window.WYSIWYD = function(m){ this._editMode = m; };
+            window.WYSIWYD.prototype.initIframe = function() {
+                var ta = document.getElementById('textarea');
+                if (!ta || !ta.parentNode) return null;
+                var area = document.createElement('div');
+                area.id = 'htmlarea';
+                area.className = 'htmlarea';
+                var ifr = document.createElement('iframe');
+                ifr.name = 'iframe';
+                var iHtml = document.createElement('html');
+                var iHead = document.createElement('head');
+                var iBody = document.createElement('body');
+                iHtml.appendChild(iHead);
+                iHtml.appendChild(iBody);
+                ifr.contentDocument = {
+                    documentElement: iHtml, head: iHead, body: iBody,
+                    createElement: function(t){ return document.createElement(t); },
+                    getElementById: function(id){ return iHtml.querySelector('#' + id); }
+                };
+                area.appendChild(ifr);
+                ta.parentNode.insertBefore(area, ta);
+                this._iframe = ifr;
+                return ifr;
+            };
+            window.WYSIWYD.prototype.init = function() {
+                if (this._editMode === 'wysiwyg') this.initIframe();
+            };`;
+        } else if (urlStr.includes('post.php') && urlStr.includes('wysiwyg=1')) {
+            bodyText = '<html><head></head><body>POST_EDITOR_MARKER POST_DEFAULT_WYSIWYG</body></html>';
         } else if (urlStr.includes('post.php')) {
             bodyText = '<html><head></head><body>POST_EDITOR_MARKER</body></html>';
         } else if (urlStr.includes('index_widget.js')) {
@@ -1334,6 +1444,45 @@ async function runTurboNavigationTests() {
     const edBreakEl = doc.querySelector('#editor-button .sp-ed-break');
     assert.ok(edBreakEl, 'post.php toolbar inserts .sp-ed-break before #wy_bold for clean 2-row grouping');
     assert.strictEqual(edBreakEl.parentNode.childNodes[edBreakEl.parentNode.childNodes.indexOf(edBreakEl) + 1].id, 'wy_bold', '.sp-ed-break sits directly before #wy_bold');
+
+    // Q2. Clicking #wy_htmlmode ("所见即所得") MUST darken the dynamically created WYSIWYG iframe
+    //     even though wind_c_editor.js calls stopPropagation() (blocking all bubble-phase document click listeners)!
+    const htmlModeTab = doc.getElementById('wy_htmlmode');
+    assert.ok(htmlModeTab, 'post.php has #wy_htmlmode tab');
+    (docCaptureListeners.click || []).forEach((fn) => fn({ target: htmlModeTab, button: 0, defaultPrevented: false, preventDefault() {} }));
+    const createdIframe = win.editor.initIframe();
+    assert.ok(createdIframe && createdIframe.contentDocument, 'initIframe created WYSIWYG iframe');
+    await new Promise((r) => setTimeout(r, 20));
+    const iframeStyle = createdIframe.contentDocument.getElementById('sp-dark-mode-iframe-style');
+    assert.ok(iframeStyle, 'capture-phase click on #wy_htmlmode MUST inject #sp-dark-mode-iframe-style into WYSIWYG iframe');
+    assert.ok(
+        iframeStyle.textContent.includes('color-scheme:dark!important') &&
+        iframeStyle.textContent.includes('background:#10141c!important') &&
+        iframeStyle.textContent.includes('padding:12px 14px!important') &&
+        iframeStyle.textContent.includes('.t,.t td,.t th') &&
+        iframeStyle.textContent.includes('blockquote') &&
+        iframeStyle.textContent.includes('font[color="#000000"]'),
+        'WYSIWYG iframe CSS uses dark input background, WindCode-matched padding/typography, dark tables/quotes & dark-safe black font'
+    );
+    assert.strictEqual(createdIframe.contentDocument.documentElement.style.getPropertyValue('color-scheme'), 'dark', 'iframe root sets color-scheme:dark to prevent Chromium white canvas');
+    assert.strictEqual(createdIframe.contentDocument.documentElement.style.getPropertyValue('background-color'), '#10141c', 'iframe root sets dark background-color');
+
+    // Toggling Light -> Dark via FAB removes & re-injects WYSIWYG iframe dark style cleanly
+    const fabBtn = doc.getElementById('sp-dark-fab');
+    assert.ok(fabBtn, 'FAB exists on post.php');
+    (fabBtn._listeners.click || []).forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} }));
+    assert.strictEqual(createdIframe.contentDocument.getElementById('sp-dark-mode-iframe-style'), null, 'switching to light mode removes WYSIWYG iframe dark style');
+    assert.strictEqual(createdIframe.contentDocument.documentElement.style.getPropertyValue('color-scheme'), '', 'light mode clears iframe root color-scheme');
+    (fabBtn._listeners.click || []).forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} }));
+    assert.ok(createdIframe.contentDocument.getElementById('sp-dark-mode-iframe-style'), 'switching back to dark mode re-injects WYSIWYG iframe dark style');
+
+    // Q3. Turbo navigation to post.php with default WYSIWYG mode immediately darkens hydrated iframe in afterHydrate()
+    const linkPostWy = new MockEl('a', { attrs: { href: 'post.php?fid-9&wysiwyg=1' }, textContent: '默认所见即所得' });
+    bodyEl.appendChild(linkPostWy);
+    (docListeners.click || []).forEach((fn) => fn({ target: linkPostWy, button: 0, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 40));
+    const hydratedIframe = win.editor && win.editor._iframe;
+    assert.ok(hydratedIframe && hydratedIframe.contentDocument.getElementById('sp-dark-mode-iframe-style'), 'default-WYSIWYG post.php hydrated via Turbo immediately darkens iframe in afterHydrate()');
 
     // Leave post.php -> read.php: WYSIWYD & editor MUST be cleared so read.php quick-reply post.js uses plain textarea!
     (docListeners.click || []).forEach((fn) => fn({ target: linkRead, button: 0, defaultPrevented: false, preventDefault() {} }));

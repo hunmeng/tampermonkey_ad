@@ -13,6 +13,7 @@ function isLikelyAntiSpoiler(el, colorObj) {
 
 function adaptInlineElement(el) {
     if (!el || el.nodeType !== 1 || el.id === FAB_ID) return;
+    if (el.closest && el.closest('#colorbox')) return;
     const bgRaw = el.style && el.style.backgroundColor;
     if (bgRaw) {
         const bg = parseColor(bgRaw);
@@ -55,6 +56,9 @@ function createDarkTheme(options) {
     let mainStyleEl = null;
     let autoStyleEl = null;
     let iframeHookBound = false;
+    let earlyWatchBound = false;
+    let iframeTimerA = 0;
+    let iframeTimerB = 0;
     // 已适配节点（adoptNode 后身份不变），afterHydrate 复扫时跳过
     let adaptedInline = new WeakSet();
     let lastCompiledSheetCount = -1;
@@ -135,21 +139,40 @@ function createDarkTheme(options) {
         return document.styleSheets ? document.styleSheets.length : 0;
     }
 
+    function isEditorIframe(iframe) {
+        const p = iframe.parentNode;
+        return (iframe.name || '').toLowerCase() === 'iframe' ||
+            Boolean(p && (p.id === 'htmlarea' || /\bhtmlarea\b/.test(p.className || ''))) ||
+            Boolean(iframe.closest && iframe.closest('#htmlarea,.wysiwyg'));
+    }
+
     function syncSingleIframe(iframe) {
         const dark = store.isDarkEffective();
         try {
-            const doc = iframe.contentDocument;
-            if (!doc || !doc.documentElement) return;
+            const doc = iframe.contentDocument || (iframe.contentWindow && iframe.contentWindow.document);
+            const root = doc && doc.documentElement;
+            if (!root) return;
+            const rs = root.style;
             let st = doc.getElementById(IFRAME_STYLE_ID);
             if (dark) {
+                const preset = store.getConfig().preset;
+                const css = buildIframeCss(preset, isEditorIframe(iframe));
                 if (!st) {
                     st = doc.createElement('style');
                     st.id = IFRAME_STYLE_ID;
-                    (doc.head || doc.documentElement).appendChild(st);
+                    (doc.head || root).appendChild(st);
                 }
-                st.textContent = buildIframeCss(store.getConfig().preset);
-            } else if (st) {
-                st.remove();
+                if (st.textContent !== css) st.textContent = css;
+                if (rs && rs.setProperty) {
+                    rs.setProperty('color-scheme', 'dark');
+                    rs.setProperty('background-color', (PRESETS[preset] || PRESETS.slate).vars['--sp-bg-input'], 'important');
+                }
+            } else {
+                if (st) st.remove();
+                if (rs && rs.removeProperty) {
+                    rs.removeProperty('color-scheme');
+                    rs.removeProperty('background-color');
+                }
             }
         } catch (_) { /* cross-origin */ }
     }
@@ -160,9 +183,33 @@ function createDarkTheme(options) {
             const iframe = iframes[i];
             if (!boundIframes.has(iframe)) {
                 boundIframes.add(iframe);
-                iframe.addEventListener('load', () => syncSingleIframe(iframe));
+                if (iframe.addEventListener) iframe.addEventListener('load', () => syncSingleIframe(iframe));
             }
             syncSingleIframe(iframe);
+        }
+    }
+
+    function scheduleIframeAdapt() {
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(adaptSameOriginIframes);
+        clearTimeout(iframeTimerA);
+        clearTimeout(iframeTimerB);
+        iframeTimerA = setTimeout(adaptSameOriginIframes, 0);
+        iframeTimerB = setTimeout(adaptSameOriginIframes, 80);
+    }
+
+    function syncEarlyState() {
+        if (!mainStyleEl || !mainStyleEl.isConnected) {
+            applyRoot();
+            ensureStyleInjectedOnce();
+        }
+        if (!store.isDarkEffective()) return;
+        const count = getSheetCount();
+        if (autoStyleEl && count > 0 && count !== lastCompiledSheetCount) {
+            recompileSiteStylesheets(autoStyleEl);
+            lastCompiledSheetCount = count;
+        }
+        if (document.querySelectorAll && document.querySelectorAll('iframe').length) {
+            adaptSameOriginIframes();
         }
     }
 
@@ -176,16 +223,41 @@ function createDarkTheme(options) {
         bootStart(ctx) {
             applyRoot(ctx.route);
             ensureStyleInjectedOnce();
+            syncEarlyState();
+            if (!earlyWatchBound && document.readyState === 'loading') {
+                earlyWatchBound = true;
+                if (document.addEventListener) {
+                    document.addEventListener('readystatechange', syncEarlyState);
+                }
+                if (typeof requestAnimationFrame === 'function') {
+                    let frames = 0;
+                    const tick = () => {
+                        syncEarlyState();
+                        if (document.readyState === 'loading' && ++frames < 40) requestAnimationFrame(tick);
+                    };
+                    requestAnimationFrame(tick);
+                }
+            }
             if (!iframeHookBound) {
                 iframeHookBound = true;
+                // 捕获阶段监听：wind_c_editor.js 点击 #wy_htmlmode 时会 stopPropagation()
                 document.addEventListener('click', (e) => {
-                    if (e && e.target && e.target.id === 'wy_htmlmode') {
-                        setTimeout(adaptSameOriginIframes, 80);
-                    }
-                }, false);
+                    const raw = e && e.target;
+                    const t = raw && raw.nodeType === 3 ? raw.parentNode : raw;
+                    if (t && (t.id === 'wy_htmlmode' || (t.closest && t.closest('#wy_htmlmode')))) scheduleIframeAdapt();
+                }, true);
+                if (typeof window !== 'undefined' && window.addEventListener) {
+                    window.addEventListener('load', () => {
+                        if (store.isDarkEffective()) adaptSameOriginIframes();
+                    }, { once: true });
+                }
             }
         },
         onHeadStylesSynced(ctx) {
+            if (!mainStyleEl || !mainStyleEl.isConnected) {
+                applyRoot(ctx && ctx.route);
+                ensureStyleInjectedOnce();
+            }
             // 站点样式未变且表数量一致时跳过重编
             const sheetCount = getSheetCount();
             if (ctx && ctx.stylesChanged === false && sheetCount === lastCompiledSheetCount) return;
@@ -199,7 +271,9 @@ function createDarkTheme(options) {
             if (store.isDarkEffective()) adaptSameOriginIframes();
         },
         afterHydrate(ctx) {
-            if (!ctx.isInitial && store.isDarkEffective()) scanInlineNodesIn(document.body);
+            if (!store.isDarkEffective()) return;
+            if (!ctx.isInitial) scanInlineNodesIn(document.body);
+            adaptSameOriginIframes();
         },
         sync(ctx) {
             applyRoot(ctx.route);

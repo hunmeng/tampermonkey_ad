@@ -44,6 +44,11 @@
 ![发表帖子](spring_plus_dark/docs/post.png)
 
 - **发布产物（油猴直接安装/更新）**：`spring_plus_dark.js`
+- **Chrome（Tampermonkey v5+）冷启动 / 刷新防白闪提示**：
+  - 站内点击链接已通过内置 Turbo 引擎实现 0ms 无白闪切页；但在 Chrome Manifest V3 下，Tampermonkey 默认的 `Content Script API` 采用后台消息异步拉取脚本，直接输入地址栏、新标签页打开或按 `F5` 整页刷新时可能先闪出原站浅色样式再覆盖深色。
+  - **解决方法**：在 `chrome://extensions` 中开启 Tampermonkey 的「允许用户脚本」（旧版 Chrome 开启右上角「开发者模式」），再到 Tampermonkey **设置 → 配置模式改为「高级」→ 左侧「安全」→ `Content Script API`** 切换为 **`UserScripts API Dynamic`** 后重开标签页即可。
+
+  ![Tampermonkey 设置 Content Script API 为 UserScripts API Dynamic](spring_plus_dark/docs/dynamic_api.png)
 - **AI 开发指引**：`spring_plus_dark/AGENTS.md`
 - **模块化源码与构建**：`spring_plus_dark/src/`
   ```bash
