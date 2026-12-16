@@ -134,6 +134,25 @@ ${M} .sp-set-ghost-btn{height:28px!important;padding:0 11px!important;border-rad
 ${M} .sp-set-ghost-btn:hover{border-color:#58a6ff!important;color:#58a6ff!important}
 ${M} .sp-set-primary-btn{height:28px!important;padding:0 15px!important;border-radius:6px!important;background:#2459c9!important;color:#e2e8f4!important;border:1px solid #356ad8!important;font-size:12px!important;font-weight:600!important;cursor:pointer!important}
 ${M} .sp-set-primary-btn:hover{background:#1d4ed8!important}
+
+/* 注入偏晚（冷启动/刷新白闪）轻提示卡 */
+#${LATE_HINT_ID}{position:fixed!important;right:18px!important;bottom:70px!important;z-index:2147483641!important;width:348px!important;max-width:calc(100vw - 36px)!important;background:var(--sp-bg-surface,#151922)!important;color:var(--sp-text-primary,#b6c0cf)!important;border:1px solid var(--sp-border-strong,#344056)!important;border-radius:10px!important;box-shadow:0 12px 32px rgba(0,0,0,.55)!important;padding:12px 14px!important;box-sizing:border-box!important;text-align:left!important;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif!important;font-size:12.5px!important;line-height:1.55!important}
+#${LATE_HINT_ID}[data-sp-expanded="1"]{width:min(560px,calc(100vw - 36px))!important}
+#${LATE_HINT_ID} .sp-late-head{display:flex!important;align-items:center!important;justify-content:space-between!important;gap:8px!important;margin-bottom:6px!important}
+#${LATE_HINT_ID} .sp-late-title{font-size:13px!important;font-weight:600!important;color:var(--sp-text-heading,#d2dbe8)!important}
+${D} #${LATE_HINT_ID} .sp-late-close{width:24px!important;height:24px!important;padding:0!important;border:0!important;border-radius:5px!important;background:transparent!important;color:var(--sp-text-secondary,#838fa3)!important;font-size:18px!important;line-height:1!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;cursor:pointer!important}
+${D} #${LATE_HINT_ID} .sp-late-close:hover{background:rgba(255,255,255,.08)!important;color:var(--sp-text-title,#cdd6e4)!important}
+#${LATE_HINT_ID} .sp-late-desc{color:var(--sp-text-secondary,#838fa3)!important;font-size:12px!important;margin-bottom:10px!important}
+#${LATE_HINT_ID} .sp-late-preview{margin:0 0 10px!important;padding:8px!important;border-radius:7px!important;background:var(--sp-bg-input,#10141c)!important;border:1px solid var(--sp-border,#242c3c)!important}
+#${LATE_HINT_ID} .sp-late-img-link{display:block!important;text-decoration:none!important}
+#${LATE_HINT_ID} .sp-late-img{display:block!important;width:100%!important;height:auto!important;border-radius:5px!important;border:1px solid var(--sp-border,#242c3c)!important}
+#${LATE_HINT_ID} .sp-late-img-err{display:block!important;padding:6px 4px!important;color:var(--sp-accent,#58a6ff)!important;font-size:12px!important}
+#${LATE_HINT_ID} .sp-late-note{margin-top:6px!important;color:var(--sp-text-muted,#616d82)!important;font-size:11.5px!important}
+#${LATE_HINT_ID} .sp-late-actions{display:flex!important;align-items:center!important;gap:8px!important}
+${D} #${LATE_HINT_ID} .sp-late-btn{height:26px!important;padding:0 11px!important;border-radius:6px!important;background:var(--sp-bg-elevated,#212838)!important;color:var(--sp-text-primary,#b6c0cf)!important;border:1px solid var(--sp-border-strong,#344056)!important;font-size:12px!important;font-weight:500!important;line-height:1!important;cursor:pointer!important}
+${D} #${LATE_HINT_ID} .sp-late-btn:hover{border-color:var(--sp-accent,#58a6ff)!important;color:var(--sp-accent,#58a6ff)!important}
+${D} #${LATE_HINT_ID} .sp-late-btn-primary{background:#2459c9!important;color:#e2e8f4!important;border-color:#356ad8!important;font-weight:600!important}
+${D} #${LATE_HINT_ID} .sp-late-btn-primary:hover{background:#1d4ed8!important;color:#e2e8f4!important}
 `;
 }
 

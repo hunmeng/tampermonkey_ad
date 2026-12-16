@@ -10,6 +10,7 @@ function createUiManager(options) {
     const theme = opts.theme || null;
     const components = Array.isArray(opts.components) ? opts.components.slice() : [];
     const mounted = new Set();
+    let initialBootSnap = null;
 
     function matchesRoute(comp, route) {
         if (!comp || !comp.routes || comp.routes === '*') return true;
@@ -114,14 +115,21 @@ function createUiManager(options) {
 
     function bootStart() {
         const trace = createPerfTrace('boot (document-start)');
+        const bodyEl = document.body;
+        const sheetsCount = document.styleSheets ? document.styleSheets.length : 0;
+        initialBootSnap = {
+            hasBody: Boolean(bodyEl),
+            bodyChildren: bodyEl ? bodyEl.childNodes.length : 0,
+            sheets: sheetsCount
+        };
         if (trace.enabled) {
             trace.note('at', `${Math.round(perfNow())}ms`);
             trace.note('rs', document.readyState || '');
             trace.note('root', document.documentElement ? '1' : '0');
-            trace.note('body', document.body ? String(document.body.childNodes.length) : 'null');
-            trace.note('sheets', String(document.styleSheets ? document.styleSheets.length : 0));
+            trace.note('body', bodyEl ? String(initialBootSnap.bodyChildren) : 'null');
+            trace.note('sheets', String(sheetsCount));
         }
-        const ctx = makeCtx();
+        const ctx = makeCtx({ bootSnap: initialBootSnap });
         if (theme && typeof theme.bootStart === 'function') theme.bootStart(ctx);
         if (turbo && typeof turbo.bootStart === 'function') turbo.bootStart();
         trace.lap('theme');
@@ -135,7 +143,7 @@ function createUiManager(options) {
     }
 
     function mountInitial() {
-        const ctx = makeCtx({ isInitial: true });
+        const ctx = makeCtx({ isInitial: true, bootSnap: initialBootSnap });
         const trace = createPerfTrace(`initial ${ctx.route.name}`);
         if (trace.enabled) trace.note('startedAt', `${Math.round(perfNow())}ms`);
         if (turbo && typeof turbo.start === 'function') turbo.start();

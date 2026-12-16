@@ -15,11 +15,13 @@ const source = fs.readFileSync(builtScriptPath, 'utf8');
 function runStaticAudit() {
     assert.ok(source.includes('// @match        *://*.spring-plus.net/*'), 'matches spring-plus.net');
     assert.ok(source.includes('// @match        *://*.south-plus.net/*'), 'matches south-plus.net');
+    assert.ok(source.includes('// @early-start'), 'declares @early-start for ScriptCat v1.1.0+');
     assert.ok(source.includes('// @sandbox      DOM'), 'declares @sandbox DOM for faster isolated-world document-start injection');
     assert.ok(source.includes('// [module] core/router.js'), 'built bundle contains core/router.js');
     assert.ok(source.includes('// [module] turbo/engine.js'), 'built bundle contains turbo/engine.js');
     assert.ok(source.includes('// [module] ui/manager.js'), 'built bundle contains ui/manager.js');
     assert.ok(source.includes('// [module] ui/themes/dark/theme.js'), 'built bundle contains ui/themes/dark/theme.js');
+    assert.ok(source.includes('// [module] ui/components/late_boot_hint.js'), 'built bundle contains late_boot_hint.js');
     assert.ok(source.includes('// [module] ui/components/settings_modal.js'), 'built bundle contains settings_modal.js');
     assert.ok(source.includes('// [module] app/main.js'), 'built bundle contains app/main.js');
 
@@ -31,7 +33,7 @@ function runStaticAudit() {
     assert.ok(!codeOnly.includes(':has('), 'must have ZERO streaming :has() invalidators');
     assert.ok(source.includes('.input:not([data-sp-title-wrap="1"])'), 'components.js .input rule must not re-border post.php title wrapper');
     assert.ok(source.includes('input:where(:not([type="checkbox"])'), 'components.js input base rule uses :where() so :focus and title input win specificity');
-    assert.ok(source.length < 280000, `built bundle should stay lean (<280KB), got ${source.length} chars`);
+    assert.ok(source.length < 295000, `built bundle should stay lean (<295KB), got ${source.length} chars`);
     console.log(`[PASS] Suite 1: Static performance & modular build audit (${(source.length / 1024).toFixed(1)} KB)`);
 }
 
@@ -2118,6 +2120,207 @@ async function runDecoupledTurboAndUiManagerTests() {
     console.log('[PASS] Suite 7: Standalone decoupled TurboEngine (0 UI deps), customSwap, UiManager route-scoped components, style-sync skip / perf trace & progressive preview');
 }
 
+// ============================================================
+// Suite 8: Late-Injection Self-Detection Tip & @early-start Storage Fallback
+// ============================================================
+function runLateBootHintTests() {
+    const gmStore = new Map();
+    const localStore = new Map();
+
+    function simulateLoad(opts = {}) {
+        const {
+            navType = 'reload',
+            lateBody = true,
+            lateSheets = 0,
+            mode = null,
+            gmReturnsPromise = false
+        } = opts;
+
+        if (mode) {
+            gmStore.set('sp_dark_mode_config_v2', { mode });
+        }
+
+        class MockEl {
+            constructor(tag) {
+                this.nodeType = 1;
+                this.tagName = tag.toUpperCase();
+                this.id = '';
+                this.className = '';
+                this.textContent = '';
+                this.innerHTML = '';
+                this.src = '';
+                this.href = '';
+                this.style = {
+                    _p: {},
+                    setProperty(k, v) { this._p[k] = v; },
+                    getPropertyValue(k) { return this._p[k] || ''; },
+                    removeProperty(k) { delete this._p[k]; }
+                };
+                this._attrs = {};
+                this._listeners = {};
+                this.childNodes = [];
+                this.parentNode = null;
+            }
+            get isConnected() {
+                let c = this;
+                while (c) { if (c === html) return true; c = c.parentNode; }
+                return false;
+            }
+            setAttribute(k, v) { this._attrs[k] = String(v); if (k === 'id') this.id = String(v); }
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null; }
+            hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k); }
+            removeAttribute(k) { delete this._attrs[k]; }
+            appendChild(c) { c.parentNode = this; this.childNodes.push(c); return c; }
+            remove() {
+                if (this.parentNode) {
+                    const i = this.parentNode.childNodes.indexOf(this);
+                    if (i >= 0) this.parentNode.childNodes.splice(i, 1);
+                    this.parentNode = null;
+                }
+            }
+            addEventListener(t, fn) { if (!this._listeners[t]) this._listeners[t] = []; this._listeners[t].push(fn); }
+            dispatch(t, ev = {}) { (this._listeners[t] || []).forEach((fn) => fn(ev)); }
+            querySelector(sel) { const all = this.querySelectorAll(sel); return all[0] || null; }
+            querySelectorAll(sel) {
+                const res = [];
+                const walk = (n) => {
+                    for (const c of n.childNodes) {
+                        if (c.nodeType === 1) {
+                            const m = (sel.startsWith('#') && c.id === sel.slice(1)) ||
+                                (sel.startsWith('.') && c.className.split(/\s+/).includes(sel.slice(1))) ||
+                                (sel === '[data-sp-late-action="guide"]' && c.getAttribute('data-sp-late-action') === 'guide') ||
+                                (sel === '[data-sp-late-action="close"]' && c.getAttribute('data-sp-late-action') === 'close') ||
+                                (sel === '[data-sp-late-action="dismiss"]' && c.getAttribute('data-sp-late-action') === 'dismiss') ||
+                                (sel.toUpperCase() === c.tagName);
+                            if (m) res.push(c);
+                            walk(c);
+                        }
+                    }
+                };
+                walk(this);
+                return res;
+            }
+        }
+
+        const html = new MockEl('html');
+        const head = new MockEl('head');
+        const body = new MockEl('body');
+        html.appendChild(head);
+        if (lateBody) html.appendChild(body);
+
+        const docListeners = {};
+        const doc = {
+            readyState: 'loading',
+            documentElement: html,
+            head,
+            body: lateBody ? body : null,
+            styleSheets: Array.from({ length: lateSheets }, () => ({ ownerNode: new MockEl('style'), cssRules: [] })),
+            createElement: (t) => new MockEl(t),
+            getElementById: (id) => html.querySelector('#' + id),
+            querySelector: (sel) => html.querySelector(sel),
+            querySelectorAll: (sel) => html.querySelectorAll(sel),
+            addEventListener: (t, fn) => { if (!docListeners[t]) docListeners[t] = []; docListeners[t].push(fn); }
+        };
+
+        const sandbox = {
+            console, setTimeout, clearTimeout, URL, Promise,
+            performance: {
+                now: () => 5,
+                getEntriesByType: (t) => (t === 'navigation' ? [{ type: navType }] : [])
+            },
+            document: doc,
+            window: {
+                location: { href: 'https://www.spring-plus.net/post.php?fid-9.html', pathname: '/post.php', search: '?fid-9.html' },
+                localStorage: {
+                    getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
+                    setItem: (k, v) => localStore.set(k, String(v))
+                },
+                matchMedia: () => ({ matches: true, addEventListener: () => {} }),
+                addEventListener: () => {}
+            },
+            GM_getValue: (k, d) => {
+                if (gmReturnsPromise) return Promise.resolve(d);
+                return gmStore.has(k) ? gmStore.get(k) : d;
+            },
+            GM_setValue: (k, v) => gmStore.set(k, v),
+            GM_registerMenuCommand: () => 1,
+            GM_unregisterMenuCommand: () => {}
+        };
+
+        vm.createContext(sandbox);
+        vm.runInContext(source, sandbox, { filename: builtScriptPath });
+
+        // Simulate body becoming available by DOMContentLoaded even if bootStart had body === null
+        if (!doc.body) {
+            html.appendChild(body);
+            doc.body = body;
+        }
+        doc.readyState = 'interactive';
+        (docListeners.DOMContentLoaded || []).forEach((fn) => fn());
+        return { doc, html, body };
+    }
+
+    // 1. back_forward navigation MUST NOT count toward late-boot streak
+    simulateLoad({ navType: 'back_forward', lateBody: true, lateSheets: 4 });
+    assert.strictEqual(gmStore.get('sp_dark_late_boot_v1'), undefined, 'back_forward navigation is ignored');
+
+    // 2. 1st and 2nd late navigate/reload boots increment streak without showing hint yet
+    let r = simulateLoad({ navType: 'navigate', lateBody: true, lateSheets: 0 });
+    assert.strictEqual(gmStore.get('sp_dark_late_boot_v1').streak, 1, '1st late navigate records streak=1');
+    assert.strictEqual(r.doc.getElementById('sp-dark-late-hint'), null, 'no hint on 1st late boot');
+
+    r = simulateLoad({ navType: 'reload', lateBody: false, lateSheets: 2 });
+    assert.strictEqual(gmStore.get('sp_dark_late_boot_v1').streak, 2, '2nd late reload (sheets>0) records streak=2');
+    assert.strictEqual(r.doc.getElementById('sp-dark-late-hint'), null, 'no hint on 2nd late boot');
+
+    // 3. Fast true document-start boot (body=null, sheets=0 — e.g. UserScripts API Dynamic / Firefox) resets streak to 0!
+    r = simulateLoad({ navType: 'reload', lateBody: false, lateSheets: 0 });
+    assert.strictEqual(gmStore.get('sp_dark_late_boot_v1').streak, 0, 'clean document-start boot resets streak to 0');
+    assert.strictEqual(r.doc.getElementById('sp-dark-late-hint'), null, 'clean document-start boot shows no hint');
+
+    // 4. 3 consecutive late boots trigger the dark hint card
+    simulateLoad({ navType: 'navigate', lateBody: true });
+    simulateLoad({ navType: 'reload', lateBody: true });
+    r = simulateLoad({ navType: 'reload', lateBody: true, lateSheets: 4 });
+    const hint = r.doc.getElementById('sp-dark-late-hint');
+    assert.ok(hint, '3rd consecutive late boot shows #sp-dark-late-hint');
+    assert.ok(hint.querySelector('.sp-late-desc').textContent.includes('UserScripts API Dynamic'), 'hint explains UserScripts API Dynamic');
+
+    // 5. Clicking "查看设置图示" lazy-loads dynamic_api.png with data-sp-img-fallback="ui" & expands width
+    const guideBtn = hint.querySelector('[data-sp-late-action="guide"]');
+    guideBtn.dispatch('click');
+    assert.strictEqual(hint.getAttribute('data-sp-expanded'), '1', 'clicking guide expands hint card');
+    assert.strictEqual(guideBtn.textContent, '收起图示');
+    const guideImg = hint.querySelector('img');
+    assert.ok(guideImg && guideImg.src.includes('dynamic_api.png'), 'lazy-loads dynamic_api.png');
+    assert.strictEqual(guideImg.getAttribute('data-sp-img-fallback'), 'ui', 'hint image protected from broken_images auto-hide');
+
+    // 6. Closing with × hides card and resets streak without permanently dismissing
+    hint.querySelector('[data-sp-late-action="close"]').dispatch('click');
+    assert.strictEqual(r.doc.getElementById('sp-dark-late-hint'), null, '× closes hint');
+    assert.deepStrictEqual(Object.assign({}, gmStore.get('sp_dark_late_boot_v1')), { streak: 0, dismissed: false });
+
+    // 7. Reaching 3 again and clicking "不再提示" permanently suppresses future hints
+    simulateLoad({ navType: 'reload', lateBody: true });
+    simulateLoad({ navType: 'reload', lateBody: true });
+    r = simulateLoad({ navType: 'reload', lateBody: true });
+    const hint2 = r.doc.getElementById('sp-dark-late-hint');
+    assert.ok(hint2, 'hint reappears after 3 new consecutive late boots if not permanently dismissed');
+    hint2.querySelector('[data-sp-late-action="dismiss"]').dispatch('click');
+    assert.deepStrictEqual(Object.assign({}, gmStore.get('sp_dark_late_boot_v1')), { streak: 0, dismissed: true });
+    for (let i = 0; i < 4; i++) {
+        r = simulateLoad({ navType: 'reload', lateBody: true });
+        assert.strictEqual(r.doc.getElementById('sp-dark-late-hint'), null, 'permanently dismissed hint never reappears');
+    }
+
+    // 8. @early-start defense: if GM_getValue returns a Promise/thenable, readStoreValue falls back to localStorage cleanly
+    localStore.set('sp_dark_mode_config_v2', JSON.stringify({ mode: 'dark', preset: 'oled' }));
+    r = simulateLoad({ navType: 'reload', lateBody: false, lateSheets: 0, gmReturnsPromise: true });
+    assert.strictEqual(r.html.getAttribute('data-sp-preset'), 'oled', 'thenable GM_getValue safely falls back to localStorage');
+
+    console.log('[PASS] Suite 8: Late-boot self-detection tip (3x streak, nav-type filter, auto-reset, dismiss & @early-start fallback)');
+}
+
 (async () => {
     runStaticAudit();
     runPerfAndModColumnTests();
@@ -2126,7 +2329,8 @@ async function runDecoupledTurboAndUiManagerTests() {
     await runTurboNavigationTests();
     runBrokenImageTests();
     await runDecoupledTurboAndUiManagerTests();
-    console.log('\nALL 7 SPRING_PLUS_DARK TEST SUITES PASSED!');
+    runLateBootHintTests();
+    console.log('\nALL 8 SPRING_PLUS_DARK TEST SUITES PASSED!');
 })().catch((err) => {
     console.error(err);
     process.exit(1);

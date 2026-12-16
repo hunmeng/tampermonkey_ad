@@ -1,12 +1,16 @@
 const STORAGE_KEY = 'sp_dark_mode_config_v2';
 const LEGACY_STORAGE_KEY = 'sp_dark_mode_config_v1';
 const COLLAPSE_STORAGE_KEY = 'sp_dark_collapse_state_v1';
+const LATE_HINT_STORAGE_KEY = 'sp_dark_late_boot_v1';
 const STYLE_ID = 'sp-dark-mode-style';
 const AUTO_STYLE_ID = 'sp-dark-auto-css';
 const IFRAME_STYLE_ID = 'sp-dark-mode-iframe-style';
 const FAB_ID = 'sp-dark-fab';
 const PROGRESS_ID = 'sp-turbo-progress';
 const SETTINGS_MODAL_ID = 'sp-dark-settings-mask';
+const LATE_HINT_ID = 'sp-dark-late-hint';
+const LATE_HINT_THRESHOLD = 3;
+const LATE_HINT_IMG_URL = 'https://raw.githubusercontent.com/hunmeng/tampermonkey_ad/main/spring_plus_dark/docs/dynamic_api.png';
 const INLINE_SELECTOR = '[style*="color"],[style*="COLOR"],[style*="background"],[style*="BACKGROUND"],font[color]';
 
 const DEFAULT_CONFIG = {

@@ -56,6 +56,7 @@
 | `src/ui/components/moderator_columns.js` | 空版主列自适应折叠与浅色还原组件 |
 | `src/ui/components/page_enhancers.js` | 搜索页、发帖页（标题行与工具栏分行线）、友链胶囊等页面结构增强组件 |
 | `src/ui/components/broken_images.js` | 失效图片重试卡片与破损头像 SVG 兜底组件 |
+| `src/ui/components/late_boot_hint.js` | 冷启动 / 刷新注入偏晚自检提示组件（仅 `navigate`/`reload` 连续 3 次偏晚时弹出 `UserScripts API Dynamic` 图示指引，切到真 `document-start` 后自动清零） |
 | `src/ui/components/fab.js` | 右下角悬浮按钮组件（声明 `getPersistentNodes` 切页保活） |
 | `src/ui/components/settings_modal.js` | 可视化设置面板组件（切页前 `unmount` 自动关闭） |
 | `src/ui/components/menu_shortcuts.js` | 精简 6 项油猴菜单、`Alt+Shift+D`/`Esc` 快捷键与系统主题监听控制器 |
@@ -173,14 +174,15 @@
 
 ## 6. 自动化测试套件（`test/run.js`）
 
-运行 `node spring_plus_dark/build.js && node spring_plus_dark/test/run.js`，覆盖 **7 组独立套件**：
+运行 `node spring_plus_dark/build.js && node spring_plus_dark/test/run.js`，覆盖 **8 组独立套件**：
 
-1. **Suite 1 — 静态性能与四层构建审计**：校验双域名 `@match`、四层模块标识、权重护栏、零违禁 API 与产物体积上限（280KB）。
+1. **Suite 1 — 静态性能与四层构建审计**：校验双域名 `@match`、`@early-start`、`@sandbox DOM`、四层模块标识、权重护栏、零违禁 API 与产物体积上限（295KB）。
 2. **Suite 2 — 3,000+ 节点性能基准与空版主列折叠**。
 3. **Suite 3 — 公告/置顶自动收起、设置面板、6 项精简菜单与第 2 页回归**。
 4. **Suite 4 — CSSOM 自动暗化编译器与布局识别**。
 5. **Suite 5 — Turbo 无白闪切页引擎全链路**（含 `post.php`、`search.php` POST、`buytopic`、`document.write` 槽位、PHPWind 单例复位、旧页慢脚本重放作废、悬停预取跳过 `message.php` 等）。
 6. **Suite 6 — 失效图片与破损头像兜底**。
 7. **Suite 7 — Turbo 内核零 UI 依赖隔离验证、`customSwap` 按路由接管与 `UiManager` 组件生命周期**：脱离 `src/ui/` 与 `src/app/` 独立运行 `CORE_MODULES + TURBO_MODULES`，接入第三方自定义 UI 适配器并验证钩子顺序、样式/常驻节点保活、`customSwap` 混合接管及路由级组件挂载/卸载；另含站点样式不变时的同步跳过、`[SP perf]` 埋点输出，以及流式渐进上屏（预览后补全不重复推历史、成批到达跳过预览、流式预热 body 脚本、`u.php` 预览而 `profile.php` 不预览）。
+8. **Suite 8 — 注入偏晚自检提示与 `@early-start` 存储兜底**：校验 `back_forward` 不误计、连续 3 次 `navigate`/`reload` 偏晚后弹窗、真 `document-start`（`body=null` 且 `sheets=0`）自动清零、图示懒加载与「不再提示」持久化，以及 `GM_getValue` 返回 thenable 时自动回退 `localStorage`。
 
 **新增功能或修复 Bug 时，请务必在 `test/run.js` 中补充对应回归用例。**

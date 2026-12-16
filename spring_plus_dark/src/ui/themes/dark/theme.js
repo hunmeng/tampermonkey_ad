@@ -226,6 +226,9 @@ function createDarkTheme(options) {
             syncEarlyState();
             if (!earlyWatchBound && document.readyState === 'loading') {
                 earlyWatchBound = true;
+                if (!document.documentElement && typeof Promise === 'function') {
+                    Promise.resolve().then(syncEarlyState);
+                }
                 if (document.addEventListener) {
                     document.addEventListener('readystatechange', syncEarlyState);
                 }

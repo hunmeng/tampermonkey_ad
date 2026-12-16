@@ -47,6 +47,7 @@ const UI_COMPONENT_MODULES = [
     'ui/components/moderator_columns.js',
     'ui/components/page_enhancers.js',
     'ui/components/broken_images.js',
+    'ui/components/late_boot_hint.js',
     'ui/components/fab.js',
     'ui/components/settings_modal.js',
     'ui/components/menu_shortcuts.js'

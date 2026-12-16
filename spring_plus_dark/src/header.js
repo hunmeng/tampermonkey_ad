@@ -32,6 +32,7 @@
 // @match        *://*.imoutolove.me/*
 // @match        *://imoutolove.me/*
 // @run-at       document-start
+// @early-start
 // @sandbox      DOM
 // @grant        GM_getValue
 // @grant        GM_setValue

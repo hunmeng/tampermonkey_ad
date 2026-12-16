@@ -4,6 +4,7 @@ function readStoreValue(key, legacyKey) {
         if (typeof GM_getValue === 'function') {
             raw = GM_getValue(key, null);
             if (raw == null && legacyKey) raw = GM_getValue(legacyKey, null);
+            if (raw && typeof raw.then === 'function') raw = null;
         }
     } catch (_) { /* ignore */ }
     if (raw == null) {

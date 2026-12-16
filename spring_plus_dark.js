@@ -32,6 +32,7 @@
 // @match        *://*.imoutolove.me/*
 // @match        *://imoutolove.me/*
 // @run-at       document-start
+// @early-start
 // @sandbox      DOM
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -118,6 +119,7 @@
             if (typeof GM_getValue === 'function') {
                 raw = GM_getValue(key, null);
                 if (raw == null && legacyKey) raw = GM_getValue(legacyKey, null);
+                if (raw && typeof raw.then === 'function') raw = null;
             }
         } catch (_) { /* ignore */ }
         if (raw == null) {
@@ -1808,6 +1810,7 @@
         const theme = opts.theme || null;
         const components = Array.isArray(opts.components) ? opts.components.slice() : [];
         const mounted = new Set();
+        let initialBootSnap = null;
 
         function matchesRoute(comp, route) {
             if (!comp || !comp.routes || comp.routes === '*') return true;
@@ -1912,14 +1915,21 @@
 
         function bootStart() {
             const trace = createPerfTrace('boot (document-start)');
+            const bodyEl = document.body;
+            const sheetsCount = document.styleSheets ? document.styleSheets.length : 0;
+            initialBootSnap = {
+                hasBody: Boolean(bodyEl),
+                bodyChildren: bodyEl ? bodyEl.childNodes.length : 0,
+                sheets: sheetsCount
+            };
             if (trace.enabled) {
                 trace.note('at', `${Math.round(perfNow())}ms`);
                 trace.note('rs', document.readyState || '');
                 trace.note('root', document.documentElement ? '1' : '0');
-                trace.note('body', document.body ? String(document.body.childNodes.length) : 'null');
-                trace.note('sheets', String(document.styleSheets ? document.styleSheets.length : 0));
+                trace.note('body', bodyEl ? String(initialBootSnap.bodyChildren) : 'null');
+                trace.note('sheets', String(sheetsCount));
             }
-            const ctx = makeCtx();
+            const ctx = makeCtx({ bootSnap: initialBootSnap });
             if (theme && typeof theme.bootStart === 'function') theme.bootStart(ctx);
             if (turbo && typeof turbo.bootStart === 'function') turbo.bootStart();
             trace.lap('theme');
@@ -1933,7 +1943,7 @@
         }
 
         function mountInitial() {
-            const ctx = makeCtx({ isInitial: true });
+            const ctx = makeCtx({ isInitial: true, bootSnap: initialBootSnap });
             const trace = createPerfTrace(`initial ${ctx.route.name}`);
             if (trace.enabled) trace.note('startedAt', `${Math.round(perfNow())}ms`);
             if (turbo && typeof turbo.start === 'function') turbo.start();
@@ -1988,12 +1998,16 @@
     const STORAGE_KEY = 'sp_dark_mode_config_v2';
     const LEGACY_STORAGE_KEY = 'sp_dark_mode_config_v1';
     const COLLAPSE_STORAGE_KEY = 'sp_dark_collapse_state_v1';
+    const LATE_HINT_STORAGE_KEY = 'sp_dark_late_boot_v1';
     const STYLE_ID = 'sp-dark-mode-style';
     const AUTO_STYLE_ID = 'sp-dark-auto-css';
     const IFRAME_STYLE_ID = 'sp-dark-mode-iframe-style';
     const FAB_ID = 'sp-dark-fab';
     const PROGRESS_ID = 'sp-turbo-progress';
     const SETTINGS_MODAL_ID = 'sp-dark-settings-mask';
+    const LATE_HINT_ID = 'sp-dark-late-hint';
+    const LATE_HINT_THRESHOLD = 3;
+    const LATE_HINT_IMG_URL = 'https://raw.githubusercontent.com/hunmeng/tampermonkey_ad/main/spring_plus_dark/docs/dynamic_api.png';
     const INLINE_SELECTOR = '[style*="color"],[style*="COLOR"],[style*="background"],[style*="BACKGROUND"],font[color]';
 
     const DEFAULT_CONFIG = {
@@ -2860,6 +2874,25 @@
     ${M} .sp-set-ghost-btn:hover{border-color:#58a6ff!important;color:#58a6ff!important}
     ${M} .sp-set-primary-btn{height:28px!important;padding:0 15px!important;border-radius:6px!important;background:#2459c9!important;color:#e2e8f4!important;border:1px solid #356ad8!important;font-size:12px!important;font-weight:600!important;cursor:pointer!important}
     ${M} .sp-set-primary-btn:hover{background:#1d4ed8!important}
+
+    /* 注入偏晚（冷启动/刷新白闪）轻提示卡 */
+    #${LATE_HINT_ID}{position:fixed!important;right:18px!important;bottom:70px!important;z-index:2147483641!important;width:348px!important;max-width:calc(100vw - 36px)!important;background:var(--sp-bg-surface,#151922)!important;color:var(--sp-text-primary,#b6c0cf)!important;border:1px solid var(--sp-border-strong,#344056)!important;border-radius:10px!important;box-shadow:0 12px 32px rgba(0,0,0,.55)!important;padding:12px 14px!important;box-sizing:border-box!important;text-align:left!important;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif!important;font-size:12.5px!important;line-height:1.55!important}
+    #${LATE_HINT_ID}[data-sp-expanded="1"]{width:min(560px,calc(100vw - 36px))!important}
+    #${LATE_HINT_ID} .sp-late-head{display:flex!important;align-items:center!important;justify-content:space-between!important;gap:8px!important;margin-bottom:6px!important}
+    #${LATE_HINT_ID} .sp-late-title{font-size:13px!important;font-weight:600!important;color:var(--sp-text-heading,#d2dbe8)!important}
+    ${D} #${LATE_HINT_ID} .sp-late-close{width:24px!important;height:24px!important;padding:0!important;border:0!important;border-radius:5px!important;background:transparent!important;color:var(--sp-text-secondary,#838fa3)!important;font-size:18px!important;line-height:1!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;cursor:pointer!important}
+    ${D} #${LATE_HINT_ID} .sp-late-close:hover{background:rgba(255,255,255,.08)!important;color:var(--sp-text-title,#cdd6e4)!important}
+    #${LATE_HINT_ID} .sp-late-desc{color:var(--sp-text-secondary,#838fa3)!important;font-size:12px!important;margin-bottom:10px!important}
+    #${LATE_HINT_ID} .sp-late-preview{margin:0 0 10px!important;padding:8px!important;border-radius:7px!important;background:var(--sp-bg-input,#10141c)!important;border:1px solid var(--sp-border,#242c3c)!important}
+    #${LATE_HINT_ID} .sp-late-img-link{display:block!important;text-decoration:none!important}
+    #${LATE_HINT_ID} .sp-late-img{display:block!important;width:100%!important;height:auto!important;border-radius:5px!important;border:1px solid var(--sp-border,#242c3c)!important}
+    #${LATE_HINT_ID} .sp-late-img-err{display:block!important;padding:6px 4px!important;color:var(--sp-accent,#58a6ff)!important;font-size:12px!important}
+    #${LATE_HINT_ID} .sp-late-note{margin-top:6px!important;color:var(--sp-text-muted,#616d82)!important;font-size:11.5px!important}
+    #${LATE_HINT_ID} .sp-late-actions{display:flex!important;align-items:center!important;gap:8px!important}
+    ${D} #${LATE_HINT_ID} .sp-late-btn{height:26px!important;padding:0 11px!important;border-radius:6px!important;background:var(--sp-bg-elevated,#212838)!important;color:var(--sp-text-primary,#b6c0cf)!important;border:1px solid var(--sp-border-strong,#344056)!important;font-size:12px!important;font-weight:500!important;line-height:1!important;cursor:pointer!important}
+    ${D} #${LATE_HINT_ID} .sp-late-btn:hover{border-color:var(--sp-accent,#58a6ff)!important;color:var(--sp-accent,#58a6ff)!important}
+    ${D} #${LATE_HINT_ID} .sp-late-btn-primary{background:#2459c9!important;color:#e2e8f4!important;border-color:#356ad8!important;font-weight:600!important}
+    ${D} #${LATE_HINT_ID} .sp-late-btn-primary:hover{background:#1d4ed8!important;color:#e2e8f4!important}
     `;
     }
 
@@ -3270,6 +3303,9 @@
                 syncEarlyState();
                 if (!earlyWatchBound && document.readyState === 'loading') {
                     earlyWatchBound = true;
+                    if (!document.documentElement && typeof Promise === 'function') {
+                        Promise.resolve().then(syncEarlyState);
+                    }
                     if (document.addEventListener) {
                         document.addEventListener('readystatechange', syncEarlyState);
                     }
@@ -3915,6 +3951,171 @@
     }
 
     // ==========================================
+    // [module] ui/components/late_boot_hint.js
+    // ==========================================
+    function getNavigationType() {
+        try {
+            if (typeof performance !== 'undefined' && performance && typeof performance.getEntriesByType === 'function') {
+                const list = performance.getEntriesByType('navigation');
+                if (list && list[0] && list[0].type) return list[0].type;
+            }
+        } catch (_) { /* ignore */ }
+        return '';
+    }
+
+    function readLateHintState() {
+        const saved = readStoreValue(LATE_HINT_STORAGE_KEY);
+        return {
+            streak: (saved && typeof saved.streak === 'number' && saved.streak > 0) ? saved.streak : 0,
+            dismissed: Boolean(saved && saved.dismissed)
+        };
+    }
+
+    /**
+     * 注入偏晚（冷启动/刷新白闪）自检提示组件
+     * - 仅在首屏 navigate / reload 且连续 LATE_HINT_THRESHOLD 次检测到注入偏晚时弹出
+     * - 切到 UserScripts API Dynamic 或 Firefox 等真 document-start 环境后自动清零不再出现
+     */
+    function createLateBootHintComponent(options) {
+        const store = options.store;
+        let hintEl = null;
+
+        function close() {
+            if (hintEl && hintEl.parentNode) hintEl.remove();
+            hintEl = null;
+        }
+
+        function show() {
+            if (!document.body || (hintEl && hintEl.isConnected)) return;
+            const el = document.createElement('div');
+            el.id = LATE_HINT_ID;
+            el.setAttribute('role', 'status');
+            el.setAttribute('aria-live', 'polite');
+
+            const head = document.createElement('div');
+            head.className = 'sp-late-head';
+            const title = document.createElement('span');
+            title.className = 'sp-late-title';
+            title.textContent = '检测到打开 / 刷新存在瞬间白闪';
+            const closeBtn = document.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.className = 'sp-late-close';
+            closeBtn.setAttribute('aria-label', '关闭提示');
+            closeBtn.setAttribute('data-sp-late-action', 'close');
+            closeBtn.textContent = '×';
+            closeBtn.addEventListener('click', () => {
+                writeStoreValue(LATE_HINT_STORAGE_KEY, { streak: 0, dismissed: false });
+                close();
+            });
+            head.appendChild(title);
+            head.appendChild(closeBtn);
+
+            const desc = document.createElement('div');
+            desc.className = 'sp-late-desc';
+            desc.textContent = '在 Tampermonkey（设置 → 高级 → 安全 → Content Script API）切换为 UserScripts API Dynamic，即可消除刷新与地址栏打开白闪。';
+
+            const preview = document.createElement('div');
+            preview.className = 'sp-late-preview';
+            preview.style.display = 'none';
+            let previewLoaded = false;
+
+            const actions = document.createElement('div');
+            actions.className = 'sp-late-actions';
+
+            const guideBtn = document.createElement('button');
+            guideBtn.type = 'button';
+            guideBtn.className = 'sp-late-btn sp-late-btn-primary';
+            guideBtn.setAttribute('data-sp-late-action', 'guide');
+            guideBtn.textContent = '查看设置图示';
+            guideBtn.addEventListener('click', () => {
+                const open = el.getAttribute('data-sp-expanded') !== '1';
+                el.setAttribute('data-sp-expanded', open ? '1' : '0');
+                preview.style.display = open ? 'block' : 'none';
+                guideBtn.textContent = open ? '收起图示' : '查看设置图示';
+                if (open && !previewLoaded) {
+                    previewLoaded = true;
+                    const link = document.createElement('a');
+                    link.className = 'sp-late-img-link';
+                    link.href = LATE_HINT_IMG_URL;
+                    link.target = '_blank';
+                    link.rel = 'noreferrer noopener';
+                    const img = document.createElement('img');
+                    img.className = 'sp-late-img';
+                    img.src = LATE_HINT_IMG_URL;
+                    img.referrerPolicy = 'no-referrer';
+                    img.setAttribute('alt', 'Tampermonkey UserScripts API Dynamic 设置图示');
+                    img.setAttribute('data-sp-img-fallback', 'ui');
+                    img.addEventListener('error', () => {
+                        img.style.display = 'none';
+                        const fb = document.createElement('span');
+                        fb.className = 'sp-late-img-err';
+                        fb.textContent = '图示加载失败，点此在新标签页打开 ↗';
+                        link.appendChild(fb);
+                    }, { once: true });
+                    link.appendChild(img);
+                    const note = document.createElement('div');
+                    note.className = 'sp-late-note';
+                    note.textContent = '需先在浏览器扩展详情中开启「允许用户脚本」；点击图片可看大图。';
+                    preview.appendChild(link);
+                    preview.appendChild(note);
+                }
+            });
+
+            const dismissBtn = document.createElement('button');
+            dismissBtn.type = 'button';
+            dismissBtn.className = 'sp-late-btn';
+            dismissBtn.setAttribute('data-sp-late-action', 'dismiss');
+            dismissBtn.textContent = '不再提示';
+            dismissBtn.addEventListener('click', () => {
+                writeStoreValue(LATE_HINT_STORAGE_KEY, { streak: 0, dismissed: true });
+                close();
+            });
+
+            actions.appendChild(guideBtn);
+            actions.appendChild(dismissBtn);
+
+            el.appendChild(head);
+            el.appendChild(desc);
+            el.appendChild(preview);
+            el.appendChild(actions);
+
+            document.body.appendChild(el);
+            hintEl = el;
+        }
+
+        return {
+            id: 'late-boot-hint',
+            routes: '*',
+            mount(ctx) {
+                if (!ctx || !ctx.isInitial || !ctx.bootSnap) return;
+                if (!store.isDarkEffective()) return;
+                const navType = getNavigationType();
+                if (navType !== 'navigate' && navType !== 'reload') return;
+
+                const state = readLateHintState();
+                const isLate = Boolean(ctx.bootSnap.hasBody || ctx.bootSnap.sheets > 0);
+                if (!isLate) {
+                    if (state.streak !== 0) {
+                        writeStoreValue(LATE_HINT_STORAGE_KEY, { streak: 0, dismissed: state.dismissed });
+                    }
+                    close();
+                    return;
+                }
+                if (state.dismissed) return;
+                const nextStreak = state.streak + 1;
+                writeStoreValue(LATE_HINT_STORAGE_KEY, { streak: nextStreak, dismissed: false });
+                if (nextStreak >= LATE_HINT_THRESHOLD) {
+                    show();
+                }
+            },
+            update() {
+                if (!store.isDarkEffective()) close();
+            },
+            unmount: close
+        };
+    }
+
+    // ==========================================
     // [module] ui/components/fab.js
     // ==========================================
     const ICON_MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
@@ -4457,6 +4658,7 @@
             createModeratorColumnsComponent({ store: appStore }),
             createPageEnhancersComponent(),
             createBrokenImagesComponent({ store: appStore }),
+            createLateBootHintComponent({ store: appStore }),
             createFabComponent({ store: appStore, actions: appActions }),
             settingsComp,
             menuComp

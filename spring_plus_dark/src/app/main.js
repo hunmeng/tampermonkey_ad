@@ -124,6 +124,7 @@ uiManager = createUiManager({
         createModeratorColumnsComponent({ store: appStore }),
         createPageEnhancersComponent(),
         createBrokenImagesComponent({ store: appStore }),
+        createLateBootHintComponent({ store: appStore }),
         createFabComponent({ store: appStore, actions: appActions }),
         settingsComp,
         menuComp
