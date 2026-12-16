@@ -13,7 +13,7 @@
   node spring_plus_dark/build.js && node spring_plus_dark/test/run.js
   ```
   或在 `spring_plus_dark/` 目录执行 `npm test`（零外部依赖，仅需 Node.js）。
-- 发版改动请同步更新两处版本号：`src/header.js`（`@version`）与 `package.json`（`version`）；若新增外部用户可见功能或支持域名，同步更新根目录 `README.md`。
+- 发版改动请同步更新三处版本号：`src/header.js`（`@version`）、`package.json`（`version`）与 `src/ui/components/settings_modal.js`；若新增外部用户可见功能或支持域名，同步更新根目录 `README.md` 与 `spring_plus_dark/GREASYFORK.md`。
 - `build.js` 按四层依赖顺序将模块拼接进单个 `'use strict'` IIFE，以 CRLF 输出到 `../spring_plus_dark.js` 并自动执行 `node --check`，同时导出各层模块列表供测试套件独立加载验证。
 
 ---
@@ -26,7 +26,7 @@
 
 | 文件 | 职责 |
 |---|---|
-| `src/core/router.js` | 纯 URL 路由解析：`parseRoute(url)` -> `{ url, pathname, search, hash, name, fid, layout, pathAttr }` |
+| `src/core/router.js` | 纯 URL 路由解析：`parseRoute(url)` -> `{ url, pathname, search, hash, name, fid, layout, pathAttr }`（含 `thread_new.php` 图墙页归入 `thread` 路由、提取 `fid` 并标 `pathAttr: 'thread_new'`） |
 | `src/core/storage.js` | 通用持久化封装 `readStoreValue()` / `writeStoreValue()`（`GM_getValue` + `localStorage` 兜底） |
 | `src/core/perf.js` | 可选性能埋点 `createPerfTrace()`：站点控制台执行 `localStorage.spTurboDebug = '1'` 后，每次切页 / 首屏输出一行 `[SP perf]` 分段耗时；关闭时为空操作 |
 | `src/core/compat.js` | 同站共存插件（如「凛+」）轻量探测：`isRinspPresent()` / `isRinspDarkActive()` / `isRinspStyleNode()`（UI 无关） |
@@ -47,20 +47,20 @@
 | `src/ui/manager.js` | `createUiManager({ turbo, store, theme, components })`：统一调度主题生命周期与按路由挂载/卸载的组件注册表 |
 | `src/ui/themes/dark/tokens.js` | 存储键、DOM ID、默认配置 `DEFAULT_CONFIG`、三套护眼暗黑预设 `PRESETS`、命名色表 |
 | `src/ui/themes/dark/color_utils.js` | `parseColor()`、WCAG 相对亮度、HSL 转换与深色彩色字柔和提亮 `brightenDarkTextColor()` |
-| `src/ui/themes/dark/icons.js` | `svgUri()`、透明矢量 SVG 图标集与首帧 CSS 替换规则 `buildCssIconRules()` |
+| `src/ui/themes/dark/icons.js` | `svgUri()`、透明矢量 SVG 图标集（含图墙暗色「暂无预览」占位图 `wall_no_cover`）与首帧 CSS 替换规则 `buildCssIconRules()` |
 | `src/ui/themes/dark/styles/{base,pages,rinsp_compat,components}.js` | 基础布局（含 `@view-transition`）、各子页专用样式、「凛+」共存暗黑变量与宽屏侧栏适配样式、通用组件/设置面板样式与 `buildMainCss()` / `buildIframeCss()` |
 | `src/ui/themes/dark/css_compiler.js` | 站点 `<style>`/`<link>` 规则级自动暗化编译器（输出 `:where(...)` 到 `#sp-dark-auto-css`）；按样式表缓存编译结果（`compiledSheetCache`，上限 40），输出未变时不重写 `textContent` |
 | `src/ui/themes/dark/theme.js` | `createDarkTheme({ store })`：实现 Theme 契约（0ms 根属性、主样式单次挂载、CSSOM 重编、内联色扫描、同源 `iframe` 暗化）；切页时 `ctx.stylesChanged === false` 且样式表数量不变则跳过重编，内联色扫描用 `WeakSet` 跳过已适配节点 |
 | `src/ui/components/progress_bar.js` | 顶部加载进度条组件（消费 Turbo `onProgress`，切页保活） |
-| `src/ui/components/turbo_notice.js` | 顶部轻提示条组件（消费 Turbo `onNotice`，展示发帖/回复报错保留草稿提示与待审核提示） |
+| `src/ui/components/turbo_notice.js` | 右下角轻提示条组件（固定在悬浮球上方与白闪提示位置统一，消费 Turbo `onNotice`，展示发帖/回复/投票/购买反馈、字数检查详情与凛+双暗黑提示） |
 | `src/ui/components/board_announcement.js` | 版块公告折叠组件（`routes: ['thread']`） |
 | `src/ui/components/pinned_threads.js` | 版块置顶帖折叠组件（`routes: ['thread']`） |
 | `src/ui/components/moderator_columns.js` | 空版主列自适应折叠与浅色还原组件 |
 | `src/ui/components/page_enhancers.js` | 搜索页、发帖页（标题行与工具栏分行线）、投票卡片（`.tt2` 整行可点与现代进度条/百分比）、友链胶囊等页面结构增强组件 |
 | `src/ui/components/word_count.js` | 发帖/回复/短消息实时字数统计与「字数检查」增强组件（拦截原生 `alert()` 改用轻提示卡，精准统计 PHPWind CRLF+转义后 UTF-8 字节数，兼容 WindCode 与所见即所得 iframe，并在标题栏旁实时预警） |
-| `src/ui/components/broken_images.js` | 失效图片重试卡片与破损头像 SVG 兜底组件（自动跳过凛+ `data-rinsp-defer-src` 延迟占位图） |
+| `src/ui/components/broken_images.js` | 失效图片重试卡片、破损头像 SVG 兜底与图墙失效封面暗色占位组件（自动跳过凛+ `data-rinsp-defer-src` 延迟占位图） |
 | `src/ui/components/rinsp_compat.js` | 「凛+」共存运行期协调组件（同步 `data-sp-rinsp="1"`、恢复 `html[style]`、协调标题字数避让，并在双暗黑同时开启时给出一次性轻提示） |
-| `src/ui/components/late_boot_hint.js` | 冷启动 / 刷新注入偏晚自检提示组件（仅 `navigate`/`reload` 连续 3 次偏晚时弹出 `UserScripts API Dynamic` 图示指引，切到真 `document-start` 后自动清零） |
+| `src/ui/components/late_boot_hint.js` | 冷启动 / 刷新注入偏晚自检提示组件（过滤凛+ 等其他 `document-start` 脚本/扩展样式表并结合 `first-paint` 实测校验、跳过后台标签页，仅真实白闪连续 3 次时在右下角弹出 `UserScripts API Dynamic` 图示指引） |
 | `src/ui/components/fab.js` | 右下角悬浮按钮组件（声明 `getPersistentNodes` 切页保活） |
 | `src/ui/components/settings_modal.js` | 可视化设置面板组件（切页前 `unmount` 自动关闭） |
 | `src/ui/components/menu_shortcuts.js` | 精简 6 项油猴菜单、`Alt+Shift+D`/`Esc` 快捷键与系统主题监听控制器 |
@@ -131,7 +131,7 @@
    - **关键坑**：`profile.php`（设置）与 `message.php`（短消息）将 `#set-wrap` 的 1.4KB 白底样式写在 `<body>` 内而非 `<head>` 中。Turbo 切页时 `syncHeadStylesheets()` 必须收集 `nextDoc.querySelectorAll('style')`（含 `<body>` 内部），在替换 `<body>` **之前**提升至 `<head>` 并通知主题重编 `#sp-dark-auto-css`，同时从 `nextDoc.body` 移除重复 `<style>`。
 2. **宽屏与固定分栏页区分（`data-sp-page`）**：
    - `u.php`、`profile.php`、`message.php`、`login.php`、`register.php` 采用 920px 固定浮动分栏（如 `u.php` 为 `200px + 720px = 920px`），**必须保持 `data-sp-page="fixed"`**，否则右栏会掉行或撕裂。
-   - `index.php`、`thread.php`、`read.php`、`search.php` 为 `data-sp-page="fluid"`；其中 `search.php` 额外加 `data-sp-path="search"`，`/` 与 `index.php` 额外加 `data-sp-path="index"`（首帧为四栏动态模块预留 `126px` 暗色 / `86px` 浅色高度）。
+   - `index.php`、`thread.php`、`thread_new.php`、`read.php`、`search.php` 为 `data-sp-page="fluid"`；其中 `search.php` 加 `data-sp-path="search"`，`thread_new.php` 加 `data-sp-path="thread_new"`（图墙页采用宽屏自适应 CSS Grid 卡片并与 `thread.php` 共享同一版块 `fid` 的公告/置顶折叠记忆），`/` 与 `index.php` 加 `data-sp-path="index"`（首帧为四栏动态模块预留 `126px` 暗色 / `86px` 浅色高度）。
 3. **顶栏 `#mainNav` 隐藏项保护**：
    - 站点 `style[1]` 用 `#guide > #h_push, #guide > #h_hack { display: none; }` 隐藏了废旧菜单项。**绝不要对 `.guide li` 设置 `display: ... !important`**。
    - `社区论坛任务` 实际链接为 `plugin.php?H_name-tasks.html`；`屏蔽配置`（`#peacemakerconfig`）被内联设了 `width:70px`，必须用 `width: auto !important; white-space: nowrap !important` 防折行。
@@ -148,7 +148,7 @@
    - **渐进上屏（`createPreviewer`）**：`cache.fetchPageHtml` 流式读取响应体并在 Promise 上挂 `progress`；`index/thread/read/search` 与只读的 `u.php` 页（表单页 profile/message/post 不预览，防止预览期间的输入被冲掉）在响应头到达 `PREVIEW_DELAY_MS`（100ms）后仍未下载完、且 `#main` 之后已到达 ≥ `PREVIEW_MIN_MAIN_CHARS` 字符时，再等 `PREVIEW_GRACE_MS`（40ms，数据常成批到达，期间下载完成就跳过预览）后，先用截至最后一个 `>` 的部分 HTML 预览上屏一次（推入历史、进度停在 90），下载完成后最终替换（不再推历史；预览期间用户滚动过则保留位置）。meta refresh 跳转页不预览。控制台 `localStorage.spTurboStream = '0'` 可关闭以对比。下载过程中 `warmScriptsWhileStreaming()` 按已到达的 HTML 增量预热 body 内同源脚本（首页 widget 不必等整页下完才开始请求）。
    - **脚本重放可被作废**：`swapDocumentFromHtml` 在替换 DOM 前调用 `runtime.cancelHydration()`，仍在等网络的旧页重放不会在新页执行、也不会清理新页的 `data-sp-script-slot`。body 内动态脚本（首页 widget 的 `.php`）按 30s 缓存，悬停预取到 HTML 后由 `warmPageScripts()` 提前拉取。
    - **悬停预取**：`pointerenter` 65ms 后预取，同时最多 `HOVER_PREFETCH_MAX_INFLIGHT`（2）个在途；`pointerdown` 点击在即不受限。**`message.php` 不做悬停预取**（`HOVER_PREFETCH_UNSAFE_RE`）：打开即把短消息标记为已读，悬停误触会产生副作用；新增有副作用的 GET 页时同样加进该正则。
-   - **「凛+」（`demo.js`）双模式共存机制**：检测到 `dataset.rinspInstalled` 等凛+标记时，Turbo 自动切换为 **MPA 兼容加速模式**——悬停/按下通过浏览器原生 Speculation Rules `prefetch`（不提前执行 JS，避免误标已浏览/已读短消息；非 Chromium 回落 `<link rel="prefetch">`）提前预取 HTML，跨页点击与分页 Go / `search.php` 交由原生导航配合 `@view-transition` + `@early-start` 平滑过渡，完整保留凛+按页初始化与全部功能；同时避让 `.rinsp-sell-relay-button` / `.rinsp-reply-refresh-free` / `.rinsp-input-max-hint` / `.rinsp-announcement-toggler` / `data-rinsp-defer-src`，`runtime.js` 与 `css_compiler.js` 均跳过凛+样式表，`rinsp_compat.js` 映射全部 `--rinsp-*` 变量并修正宽屏 1240/1440px 侧栏坐标与 `#sp-dark-fab` 偏移。
+   - **「凛+」（`demo.js`）双模式共存机制**：检测到 `dataset.rinspInstalled` 等凛+标记时，Turbo 自动切换为 **MPA 兼容加速模式**——悬停/按下通过浏览器原生 Speculation Rules `prefetch`（不提前执行 JS，避免误标已浏览/已读短消息；非 Chromium 回落 `<link rel="prefetch">`）提前预取 HTML，跨页点击与分页 Go / `search.php` 交由原生导航配合 `@view-transition` + `@early-start` 平滑过渡，完整保留凛+按页初始化与全部功能；自动避让 `.rinsp-sell-relay-button` / `.rinsp-reply-refresh-free` / `.rinsp-input-max-hint` / `data-rinsp-defer-src`，**置顶与版块公告折叠统一由本脚本折叠条接管**（纯 CSS 隐藏 `tr[data-sp-pinned="1"]` 内凛+重复箭头并覆盖其隐藏类，零竞态零冲突）；`runtime.js` 与 `css_compiler.js` 均跳过凛+样式表；`rinsp_compat.js` 映射全部 `--rinsp-*` 变量，宽屏 1240/1440px 侧栏坐标严格限定深色流式模式（切浅色自动恢复原位），右下角悬浮球与提示卡仅在窄屏碰撞区间上移避让，并完整适配 `thread_new.php` 图墙页与凛+无限滚动/筛选高亮共存。
    - `search.php` 搜索表单、`post.php` 发帖/回复/编辑表单与 `job.php?action=vote` 投票表单在 `submit` 阶段分别由 `submitSearchForm()` / `submitPostForm()` / `submitVoteForm()` 接管；其他表单一律原生放行并清空预加载缓存。
 7. **样式权重顺序注意点**：
    - `buildMainCss()` 拼接顺序为 `base -> pages -> components`，因此 `components.js` 中基础 `input` 必须使用 `:where(:not(...))` 降低权重，且 `.input` 必须排除 `[data-sp-title-wrap="1"]`，避免覆盖 `pages.js` 中 `post.php` 标题输入框与 `:focus` 样式。
@@ -183,14 +183,14 @@
 
 运行 `node spring_plus_dark/build.js && node spring_plus_dark/test/run.js`，覆盖 **9 组独立套件**：
 
-1. **Suite 1 — 静态性能与四层构建审计**：校验双域名 `@match`、`@early-start`、`@sandbox DOM`、四层模块标识、权重护栏、零违禁 API 与产物体积上限（400KB）。
-2. **Suite 2 — 3,000+ 节点性能基准与空版主列折叠**。
-3. **Suite 3 — 公告/置顶自动收起、设置面板、6 项精简菜单与第 2 页回归**。
+1. **Suite 1 — 静态性能与四层构建审计**：校验双域名 `@match`、`@early-start`、`@sandbox DOM`、四层模块标识、权重护栏、零违禁 API 与产物体积上限（430KB）。
+2. **Suite 2 — 3,000+ 节点性能基准、CSS 回归与空版主列折叠**（含图墙网格/占位图、右下角轻提示、凛+ 暗黑适配与置顶接管 CSS 断言）。
+3. **Suite 3 — 公告/置顶自动收起、设置面板、6 项精简菜单、第 2 页回归与 `thread_new.php` 共享折叠记忆**。
 4. **Suite 4 — CSSOM 自动暗化编译器与布局识别**。
 5. **Suite 5 — Turbo 无白闪切页引擎全链路**（含 `post.php`、`search.php` POST、`buytopic`、`document.write` 槽位、PHPWind 单例复位、旧页慢脚本重放作废、悬停预取跳过 `message.php` 等）。
 6. **Suite 6 — 失效图片与破损头像兜底**。
 7. **Suite 7 — Turbo 内核零 UI 依赖隔离验证、`customSwap` 按路由接管与 `UiManager` 组件生命周期**：脱离 `src/ui/` 与 `src/app/` 独立运行 `CORE_MODULES + TURBO_MODULES`，接入第三方自定义 UI 适配器并验证钩子顺序、样式/常驻节点保活、`customSwap` 混合接管及路由级组件挂载/卸载；另含站点样式不变时的同步跳过、`[SP perf]` 埋点输出，以及流式渐进上屏（预览后补全不重复推历史、成批到达跳过预览、流式预热 body 脚本、`u.php` 预览而 `profile.php` 不预览）。
-8. **Suite 8 — 注入偏晚自检提示与 `@early-start` 存储兜底**：校验 `back_forward` 不误计、连续 3 次 `navigate`/`reload` 偏晚后弹窗、真 `document-start`（`body=null` 且 `sheets=0`）自动清零、图示懒加载与「不再提示」持久化，以及 `GM_getValue` 返回 thenable 时自动回退 `localStorage`。
-9. **Suite 9 — 「凛+」共存与双模式 Turbo 兼容验证**：校验 `data-sp-rinsp="1"` 探测、MPA 模式下 Speculation Rules `prefetch` 预取（跳过 `message.php`）、跨页链接原生放行、凛+ `<style>` 保护与 CSSOM 跳过、`window.load` 恢复 `html[style]`、双暗黑一次性提示、设置面板兼容状态，以及购买/免刷新回复/`Ctrl+Enter`/延迟加载图/标题字数避让、置顶折叠条统一接管与 MPA 投票跳中转页。
+8. **Suite 8 — 注入偏晚自检提示与 `@early-start` 存储兜底**：校验 `back_forward` 不误计、连续 3 次 `navigate`/`reload` 偏晚后弹窗、真 `document-start`（`body=null` 且站点样式为 0，自动过滤凛+ 与扩展注入样式）自动清零、`first-paint` 实测比对与后台标签页跳过、图示懒加载与「不再提示」持久化，以及 `GM_getValue` 返回 thenable 时自动回退 `localStorage`。
+9. **Suite 9 — 「凛+」共存与双模式 Turbo 兼容验证**：校验 `data-sp-rinsp="1"` 探测、MPA 模式下 Speculation Rules `prefetch` 预取（含 `thread_new.php` 图墙页并跳过 `message.php`）、跨页链接原生放行、凛+ `<style>` 保护与 CSSOM 跳过、`window.load` 恢复 `html[style]`、双暗黑一次性提示、设置面板兼容状态，以及购买/免刷新回复/`Ctrl+Enter`/延迟加载图/标题字数避让、置顶折叠条统一接管与 MPA 投票跳中转页。
 
 **新增功能或修复 Bug 时，请务必在 `test/run.js` 中补充对应回归用例。**
