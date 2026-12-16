@@ -187,7 +187,7 @@ ${L} a.sp-wc-pill[data-sp-count-state="error"],${L} [data-sp-word-check="1"][dat
 }
 
 function buildMainCss() {
-    return [buildBaseCss(), buildPagesCss(), buildComponentsCss()].join('\n');
+    return [buildBaseCss(), buildPagesCss(), buildComponentsCss(), buildRinspCompatCss()].join('\n');
 }
 
 function buildIframeCss(presetKey, isEditor) {

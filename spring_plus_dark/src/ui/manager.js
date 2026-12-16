@@ -123,24 +123,61 @@ function createUiManager(options) {
         turbo.use(turboPlugin);
     }
 
+    function countSiteStyleSheets() {
+        if (!document.styleSheets) return 0;
+        const html = document.documentElement;
+        let count = 0;
+        for (let i = 0; i < document.styleSheets.length; i++) {
+            const sheet = document.styleSheets[i];
+            const owner = sheet && sheet.ownerNode;
+            if (owner) {
+                if (owner.id === STYLE_ID) continue;
+                if (theme && typeof theme.isOwnedStyle === 'function' && theme.isOwnedStyle(owner)) continue;
+                if (isRinspStyleNode(owner)) continue;
+                const tag = owner.tagName ? String(owner.tagName).toUpperCase() : '';
+                // HTML 解析器生成的 <style> 总在 <head> 或 <body> 内；直接挂在 <html> 下的 <style> 为其他 document-start 脚本/扩展注入
+                if (tag === 'STYLE' && html && owner.parentNode === html) continue;
+                if (tag === 'STYLE') {
+                    const sid = String(owner.id || '');
+                    const scls = String(owner.className || '');
+                    if (/^(?:stylus|stylish|darkreader|adguard|ublock|rinsp|sp-)/i.test(sid) ||
+                        /(?:^|\s)(?:stylus|darkreader|rinsp-)/i.test(scls)) {
+                        continue;
+                    }
+                }
+            }
+            const href = sheet && sheet.href ? String(sheet.href) : '';
+            if (/^(?:chrome|moz|safari-web|ms-browser)-extension:|^extension:/i.test(href)) continue;
+            count++;
+        }
+        return count;
+    }
+
     function bootStart() {
         const trace = createPerfTrace('boot (document-start)');
         const bodyEl = document.body;
-        const sheetsCount = document.styleSheets ? document.styleSheets.length : 0;
+        const rawSheetsCount = document.styleSheets ? document.styleSheets.length : 0;
+        const siteSheetsCount = countSiteStyleSheets();
         initialBootSnap = {
             hasBody: Boolean(bodyEl),
             bodyChildren: bodyEl ? bodyEl.childNodes.length : 0,
-            sheets: sheetsCount
+            sheets: siteSheetsCount,
+            siteSheets: siteSheetsCount,
+            rawSheets: rawSheetsCount,
+            hidden: document.visibilityState === 'hidden',
+            bootAt: perfNow()
         };
         if (trace.enabled) {
-            trace.note('at', `${Math.round(perfNow())}ms`);
+            trace.note('at', `${Math.round(initialBootSnap.bootAt)}ms`);
             trace.note('rs', document.readyState || '');
             trace.note('root', document.documentElement ? '1' : '0');
             trace.note('body', bodyEl ? String(initialBootSnap.bodyChildren) : 'null');
-            trace.note('sheets', String(sheetsCount));
+            trace.note('sheets', `${siteSheetsCount}/${rawSheetsCount}`);
         }
         const ctx = makeCtx({ bootSnap: initialBootSnap });
         if (theme && typeof theme.bootStart === 'function') theme.bootStart(ctx);
+        // 记录首帧暗色样式真正落盘完成的时间戳，用于与浏览器 first-paint 精确比对
+        initialBootSnap.bootAt = perfNow();
         if (turbo && typeof turbo.bootStart === 'function') turbo.bootStart();
         trace.lap('theme');
         for (let i = 0; i < components.length; i++) {

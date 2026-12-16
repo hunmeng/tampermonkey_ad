@@ -33,6 +33,8 @@ function createPinnedThreadsComponent(options) {
         if (!store.getRoute().fid || !d.body) return;
         const table = d.getElementById('ajaxtable');
         if (!table) return;
+        // 若凛+已挂载论坛公告折叠控件，则让出置顶区折叠以免双重隐藏冲突
+        if (table.querySelector && table.querySelector('.rinsp-announcement-toggler, .rinsp-top-announcement-row')) return;
 
         const allRows = Array.from(table.querySelectorAll('tr'));
         if (!allRows.length) return;
@@ -102,6 +104,19 @@ function createPinnedThreadsComponent(options) {
         syncUI();
     }
 
+    function yieldToRinspIfPresent() {
+        const table = document.getElementById && document.getElementById('ajaxtable');
+        if (!table || !(table.querySelector && table.querySelector('.rinsp-announcement-toggler, .rinsp-top-announcement-row'))) return;
+        if (pinToggleRow && pinToggleRow.parentNode) pinToggleRow.remove();
+        pinToggleRow = null;
+        pinnedCount = 0;
+        const marked = table.querySelectorAll ? table.querySelectorAll('[data-sp-pinned="1"], [data-sp-normal-sep="1"]') : [];
+        for (let i = 0; i < marked.length; i++) {
+            marked[i].removeAttribute('data-sp-pinned');
+            marked[i].removeAttribute('data-sp-normal-sep');
+        }
+    }
+
     return {
         id: 'pinned-threads',
         routes: ['thread'],
@@ -111,6 +126,7 @@ function createPinnedThreadsComponent(options) {
             pinToggleRow = null;
             pinnedCount = 0;
         },
+        recheck: yieldToRinspIfPresent,
         syncUI
     };
 }

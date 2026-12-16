@@ -28,6 +28,14 @@ function createSettingsModalComponent(options) {
         const memoryHint = (boardOverrideCount || hasGlobalOverride)
             ? `当前已有 ${boardOverrideCount} 个版块单独记忆`
             : '当前所有版块均按上方默认开关生效';
+        const rinspPresent = isRinspPresent();
+        const rinspDualDark = rinspPresent && store.isDarkEffective() && isRinspDarkActive();
+        const turboDesc = rinspPresent
+            ? '已检测到「凛+」：自动启用 MPA 兼容加速（原生悬停预取 + 平滑过渡），完整保留凛+全部功能'
+            : '悬停/按下提前预加载，站内无缝切换 0 白屏（支持原地购买、发帖/回复与投票）';
+        const darkModeDesc = rinspDualDark
+            ? '<div class="sp-set-desc">⚠️ 检测到凛+自带暗黑同时开启，建议在凛+菜单关闭以防双重反色</div>'
+            : (rinspPresent ? '<div class="sp-set-desc">已自动启用「凛+」深色主题与宽屏侧栏共存适配</div>' : '');
 
         return `
             <div id="sp-dark-settings-modal" role="dialog" aria-modal="true" aria-label="南+ 深色模式设置">
@@ -42,7 +50,7 @@ function createSettingsModalComponent(options) {
                     <div class="sp-set-section">
                         <div class="sp-set-sec-title">外观与布局</div>
                         <div class="sp-set-row">
-                            <div class="sp-set-info"><div class="sp-set-name">深色模式</div></div>
+                            <div class="sp-set-info"><div class="sp-set-name">深色模式</div>${darkModeDesc}</div>
                             <div class="sp-set-seg">${seg('mode', [['dark', '始终深色'], ['auto', '跟随系统'], ['light', '关闭']], cfg.mode)}</div>
                         </div>
                         <div class="sp-set-row">
@@ -74,7 +82,7 @@ function createSettingsModalComponent(options) {
 
                     <div class="sp-set-section">
                         <div class="sp-set-sec-title">极速浏览与界面细节</div>
-                        ${sw('turboNav', cfg.turboNav, '无闪极速切页与预加载', '悬停/按下提前预加载，站内无缝切换 0 白屏（支持原地购买解锁）')}
+                        ${sw('turboNav', cfg.turboNav, '无闪极速切页与预加载', turboDesc)}
                         ${sw('replaceIcons', cfg.replaceIcons, '矢量图标替换（去白底）', '首帧原生 CSS 将旧版白底图标替换为高清透明 SVG')}
                         ${sw('dimImages', cfg.dimImages, '帖子配图夜间柔光', '略微降低帖子正文配图亮度（悬停恢复原亮）')}
                         ${sw('showButton', cfg.showButton, '右下角悬浮按钮', '左键切换深/浅色，右键打开本设置面板')}

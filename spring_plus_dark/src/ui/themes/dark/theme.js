@@ -91,6 +91,8 @@ function createDarkTheme(options) {
         else root.removeAttribute('data-sp-path');
         root.setAttribute('data-sp-icons', cfg.replaceIcons ? '1' : '0');
         root.setAttribute('data-sp-dim-img', cfg.dimImages ? '1' : '0');
+        if (isRinspPresent()) root.setAttribute('data-sp-rinsp', '1');
+        else root.removeAttribute('data-sp-rinsp');
         if (dark) {
             root.style.setProperty('background-color', PRESETS[cfg.preset].vars['--sp-bg-base'], 'important');
             root.style.setProperty('color-scheme', 'dark');
@@ -251,7 +253,12 @@ function createDarkTheme(options) {
                 }, true);
                 if (typeof window !== 'undefined' && window.addEventListener) {
                     window.addEventListener('load', () => {
-                        if (store.isDarkEffective()) adaptSameOriginIframes();
+                        // 凛+ 在 complete 阶段会调用 documentElement.removeAttribute('style')，load 后补一次 applyRoot 恢复首帧锁色与 data-sp-rinsp
+                        if (isRinspPresent()) applyRoot();
+                        if (store.isDarkEffective()) {
+                            if (isRinspPresent() && autoStyleEl) recompileSiteStylesheets(autoStyleEl);
+                            adaptSameOriginIframes();
+                        }
                     }, { once: true });
                 }
             }

@@ -10,6 +10,8 @@ function buildBaseCss() {
     const D = 'html[data-sp-dark="1"]';
     const F = `${D}[data-sp-page="fluid"]`;
     return `
+@view-transition{navigation:auto}
+::view-transition-old(root),::view-transition-new(root){animation-duration:90ms}
 ${buildPresetVarsCss()}
 html[data-sp-width="wide"]{--sp-page-width:min(94vw,1240px)}
 html[data-sp-width="ultra"]{--sp-page-width:min(95vw,1440px)}

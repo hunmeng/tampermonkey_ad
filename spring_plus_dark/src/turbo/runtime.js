@@ -109,7 +109,8 @@ function createPhpwindRuntime() {
         const styles = document.querySelectorAll('style');
         for (let i = 0; i < styles.length; i++) {
             const owned = (typeof isOwnedStyle === 'function' && isOwnedStyle(styles[i])) ||
-                styles[i].getAttribute('data-sp-ui-style') === '1';
+                styles[i].getAttribute('data-sp-ui-style') === '1' ||
+                isRinspStyleNode(styles[i]);
             if (!owned) {
                 styles[i].setAttribute('data-sp-site-style', '1');
             }

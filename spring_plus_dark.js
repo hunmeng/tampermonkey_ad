@@ -215,6 +215,44 @@
     }
 
     // ==========================================
+    // [module] core/compat.js
+    // ==========================================
+    /**
+     * 同站共存插件（如「南加北加论坛强化脚本(凛+)」）轻量探测与样式识别工具（UI 无关）
+     */
+    function isRinspPresent() {
+        try {
+            const root = document.documentElement;
+            if (root) {
+                if (root.dataset && root.dataset.rinspInstalled) return true;
+                if (root.getAttribute && root.getAttribute('data-rinsp-installed')) return true;
+                if (root.classList && (root.classList.contains('rinsp-dark-mode') || root.classList.contains('rinsp-safe-mode'))) {
+                    return true;
+                }
+            }
+            if (document.querySelector && document.querySelector('.rinsp-quick-action-overlay, .rinsp-notification-container, .rinsp-bmcontrol-container')) {
+                return true;
+            }
+        } catch (_) { /* ignore */ }
+        return false;
+    }
+
+    function isRinspDarkActive() {
+        try {
+            const root = document.documentElement;
+            return Boolean(root && root.classList && root.classList.contains('rinsp-dark-mode'));
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function isRinspStyleNode(styleEl) {
+        if (!styleEl || !styleEl.tagName || String(styleEl.tagName).toUpperCase() !== 'STYLE') return false;
+        const text = styleEl.textContent || styleEl.innerHTML || '';
+        return text.includes('--rinsp-') || text.includes('html.rinsp-dark-mode') || text.includes('.rinsp-quick-action');
+    }
+
+    // ==========================================
     // [module] turbo/rules.js
     // ==========================================
     const TURBO_ALLOWED_RE = /^\/($|(index|thread|read|post|u|notice|search|profile|message|plugin|hack|faq|sort|cate|member)\.php)/i;
@@ -881,7 +919,8 @@
             const styles = document.querySelectorAll('style');
             for (let i = 0; i < styles.length; i++) {
                 const owned = (typeof isOwnedStyle === 'function' && isOwnedStyle(styles[i])) ||
-                    styles[i].getAttribute('data-sp-ui-style') === '1';
+                    styles[i].getAttribute('data-sp-ui-style') === '1' ||
+                    isRinspStyleNode(styles[i]);
                 if (!owned) {
                     styles[i].setAttribute('data-sp-site-style', '1');
                 }
@@ -1276,6 +1315,7 @@
     function createTurboEngine(options) {
         const opts = options || {};
         const isEnabled = typeof opts.isEnabled === 'function' ? opts.isEnabled : () => true;
+        const isMpaCompat = typeof opts.isMpaCompat === 'function' ? opts.isMpaCompat : () => isRinspPresent();
         const cache = createPageCache(opts.cache);
         const runtime = createPhpwindRuntime();
         const plugins = Array.isArray(opts.plugins) ? opts.plugins.slice() : [];
@@ -1287,6 +1327,50 @@
         let hoverHref = '';
         let hoverPrefetchInflight = 0;
         let started = false;
+        const specPrefetchedUrls = [];
+        let specRuleEl = null;
+
+        // MPA 兼容模式（检测到凛+等依赖整页刷新的同站脚本时）：
+        // 用浏览器原生 Speculation Rules prefetch（仅拉 HTML 到导航缓存、不提前执行 JS 避免误标已浏览/已读）
+        // 或回落到 <link rel="prefetch">，保留悬停提速且 100% 不干扰凛+按页初始化
+        function speculatePrefetch(urlStr) {
+            if (!urlStr || urlStr === route.url) return;
+            let urlObj = null;
+            try { urlObj = new URL(urlStr, window.location.href); } catch (_) { return; }
+            if (!isHoverPrefetchSafeUrl(urlObj)) return;
+            const cleanHref = urlObj.href.split('#')[0];
+            if (!cleanHref || specPrefetchedUrls.indexOf(cleanHref) !== -1) return;
+            specPrefetchedUrls.push(cleanHref);
+            if (specPrefetchedUrls.length > 6) specPrefetchedUrls.shift();
+
+            const supportsSpec = typeof HTMLScriptElement === 'function' &&
+                typeof HTMLScriptElement.supports === 'function' &&
+                HTMLScriptElement.supports('speculationrules');
+            const target = document.head || document.documentElement;
+            if (!target) return;
+            if (supportsSpec) {
+                if (specRuleEl && specRuleEl.parentNode) specRuleEl.remove();
+                const el = document.createElement('script');
+                el.type = 'speculationrules';
+                el.setAttribute('data-sp-speculation', '1');
+                el.textContent = JSON.stringify({
+                    prefetch: [{ source: 'list', urls: specPrefetchedUrls.slice(), eagerness: 'immediate' }]
+                });
+                target.appendChild(el);
+                specRuleEl = el;
+                return;
+            }
+            const existingLinks = target.querySelectorAll ? target.querySelectorAll('link[data-sp-prefetch="1"]') : [];
+            if (existingLinks.length >= 6 && existingLinks[0] && existingLinks[0].parentNode) {
+                existingLinks[0].remove();
+            }
+            const link = document.createElement('link');
+            link.rel = 'prefetch';
+            link.as = 'document';
+            link.href = cleanHref;
+            link.setAttribute('data-sp-prefetch', '1');
+            target.appendChild(link);
+        }
 
         function isOwnedStyle(styleEl) {
             if (!styleEl) return false;
@@ -1693,6 +1777,11 @@
 
                 if (hasForumShell && !isSuccessMsg) {
                     cache.clear();
+                    if (isMpaCompat()) {
+                        emitHook('onProgress', 100);
+                        window.location.href = respUrl;
+                        return;
+                    }
                     emitHook('onProgress', 85);
                     await swapDocumentFromHtml(buyHtml, respUrl, true, 0);
                     return;
@@ -1714,6 +1803,11 @@
 
                 cache.clear();
                 emitHook('onProgress', 70);
+                if (isMpaCompat()) {
+                    emitHook('onProgress', 100);
+                    window.location.replace(targetUrl);
+                    return;
+                }
                 const savedScrollY = window.scrollY || 0;
                 const freshEntry = await cache.fetchPageHtml(targetUrl, undefined, true);
                 emitHook('onProgress', 90);
@@ -1960,6 +2054,11 @@
                 if (!/^\/post\.php$/i.test(respUrlObj.pathname)) {
                     if (isTurboEligibleUrl(respUrlObj) && hasForumShell) {
                         cache.clear();
+                        if (isMpaCompat()) {
+                            emitHook('onProgress', 100);
+                            window.location.replace(respUrlObj.href);
+                            return;
+                        }
                         emitHook('onProgress', 90);
                         const usePush = shouldPushHistoryAfterPost(route, respUrlObj);
                         const keepScroll = (!usePush && route.name === 'read' && !respUrlObj.hash) ? savedScrollY : null;
@@ -2011,6 +2110,12 @@
                 emitHook('onProgress', 70);
                 const targetUrlObj = new URL(info.targetUrl, window.location.href);
                 const usePush = shouldPushHistoryAfterPost(route, targetUrlObj);
+                if (isMpaCompat()) {
+                    emitHook('onProgress', 100);
+                    if (usePush) window.location.href = targetUrlObj.href;
+                    else window.location.replace(targetUrlObj.href);
+                    return;
+                }
                 const freshEntry = await cache.fetchPageHtml(targetUrlObj.href, controller ? controller.signal : undefined, true);
                 if (activeNavController !== controller) {
                     unlockForm();
@@ -2121,6 +2226,11 @@
                 const hasForumShell = /id\s*=\s*["']?(?:wrapA|main)["']?/i.test(voteHtml);
                 if (!/^\/job\.php$/i.test(respUrlObj.pathname) && isTurboEligibleUrl(respUrlObj) && hasForumShell) {
                     cache.clear();
+                    if (isMpaCompat()) {
+                        emitHook('onProgress', 100);
+                        window.location.replace(respUrlObj.href);
+                        return;
+                    }
                     emitHook('onProgress', 90);
                     try { window.history.replaceState({ spTurbo: true, scrollY: savedScrollY }, '', respUrlObj.href); } catch (_) { /* ignore */ }
                     await swapDocumentFromHtml(voteHtml, respUrlObj.href, false, savedScrollY);
@@ -2139,6 +2249,11 @@
                 cache.clear();
                 emitHook('onProgress', 70);
                 const targetUrl = info.targetUrl || route.url;
+                if (isMpaCompat()) {
+                    emitHook('onProgress', 100);
+                    window.location.replace(targetUrl);
+                    return;
+                }
                 const freshEntry = await cache.fetchPageHtml(targetUrl, controller ? controller.signal : undefined, true);
                 if (activeNavController !== controller) { unlockVote(); return; }
                 emitHook('onProgress', 90);
@@ -2157,7 +2272,12 @@
 
         // isHover：悬停猜测，受并发上限约束；pointerdown 点击在即，不受限
         function prefetch(urlStr, isHover) {
-            if (!urlStr || urlStr === route.url || cache.has(urlStr) || cache.isInflight(urlStr)) return;
+            if (!urlStr || urlStr === route.url) return;
+            if (isMpaCompat()) {
+                speculatePrefetch(urlStr);
+                return;
+            }
+            if (cache.has(urlStr) || cache.isInflight(urlStr)) return;
             if (isHover && hoverPrefetchInflight >= HOVER_PREFETCH_MAX_INFLIGHT) return;
             if (isHover) hoverPrefetchInflight++;
             const pending = cache.fetchPageHtml(urlStr);
@@ -2171,7 +2291,7 @@
         }
 
         function bindEvents() {
-            // 0. 捕获阶段拦截 buytopic 购买按钮 -> 原地无白闪解锁
+            // 0. 捕获阶段拦截 buytopic 购买按钮 -> 原地无白闪解锁（若凛+已接管免刷新购买则放行避免冲突）
             document.addEventListener('click', (e) => {
                 if (!isEnabled() || e.defaultPrevented) return;
                 if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -2179,6 +2299,9 @@
                     ? e.target.closest('input[type="button"][onclick*="job.php"], button[onclick*="job.php"]')
                     : null;
                 if (!btn) return;
+                if (btn.classList && (btn.classList.contains('rinsp-sell-enhanced') || btn.classList.contains('rinsp-sell-relay-button'))) return;
+                const quoteBox = btn.closest ? btn.closest('.quote') : null;
+                if (quoteBox && quoteBox.querySelector && quoteBox.querySelector('.rinsp-sell-relay-button')) return;
                 const onclick = btn.getAttribute('onclick') || '';
                 const m = onclick.match(/location(?:\.href)?\s*=\s*['"]([^'"]*job\.php\?[^'"]*action[-=]buy\w*[^'"]*)['"]/i);
                 if (!m) return;
@@ -2191,14 +2314,15 @@
                 buyTopic(buyUrlObj.href, btn);
             }, true);
 
-            // 1. 悬停 65ms 静默预取 & pointerdown 抢跑预取
+            // 1. 悬停 65ms 静默预取 & pointerdown 抢跑预取（MPA 兼容模式下自动转为原生 Speculation Rules prefetch）
             document.addEventListener('pointerenter', (e) => {
                 if (!isEnabled()) return;
                 const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
                 const urlObj = getAnchorTurboUrl(anchor, route);
                 if (!urlObj || !isHoverPrefetchSafeUrl(urlObj)) return;
                 const href = urlObj.href;
-                if (href === route.url || cache.has(href) || cache.isInflight(href)) return;
+                if (href === route.url) return;
+                if (!isMpaCompat() && (cache.has(href) || cache.isInflight(href))) return;
                 if (hoverHref === href && hoverTimer) return;
                 clearTimeout(hoverTimer);
                 hoverHref = href;
@@ -2224,12 +2348,13 @@
                 const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
                 const urlObj = getAnchorTurboUrl(anchor, route);
                 if (!urlObj) return;
+                if (isMpaCompat() && !isHoverPrefetchSafeUrl(urlObj)) return;
                 prefetch(urlObj.href, false);
             }, true);
 
-            // 2. 拦截同站链接点击 -> 零白闪无缝切页
+            // 2. 拦截同站链接点击 -> 零白闪无缝切页（MPA 兼容模式下交由浏览器原生导航 + 预取缓存，完整保留凛+按页初始化）
             document.addEventListener('click', (e) => {
-                if (!isEnabled() || e.defaultPrevented) return;
+                if (!isEnabled() || isMpaCompat() || e.defaultPrevented) return;
                 if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
                 const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
                 const urlObj = getAnchorTurboUrl(anchor, route);
@@ -2247,7 +2372,7 @@
                 const isQuickSubmitKey = (((e.ctrlKey || e.metaKey) && isEnter && !e.altKey && !e.shiftKey) || isAltS);
                 if (isQuickSubmitKey) {
                     const postForm = getQuickPostForm(e.target);
-                    if (postForm) {
+                    if (postForm && !(postForm.classList && postForm.classList.contains('rinsp-reply-refresh-free'))) {
                         e.preventDefault();
                         if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
                         else if (typeof e.stopPropagation === 'function') e.stopPropagation();
@@ -2265,6 +2390,7 @@
                         return;
                     }
                 }
+                if (isMpaCompat()) return;
                 if (!isEnter || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
                 const urlObj = getPageJumpTurboUrl(e.target);
                 if (!urlObj) return;
@@ -2275,7 +2401,7 @@
                 navigate(urlObj.href, { pushHistory: true, restoreScrollY: null });
             }, true);
 
-            // 3. 表单提交清空预取缓存；search.php 与 post.php（发帖/回复/编辑）走 Turbo 无闪提交
+            // 3. 表单提交清空预取缓存；search.php 与 post.php（发帖/回复/编辑）及 vote 走 Turbo 提交（避让凛+已接管的免刷新表单）
             document.addEventListener('submit', (e) => {
                 cache.clear();
                 if (!isEnabled() || e.defaultPrevented || typeof fetch !== 'function') return;
@@ -2288,11 +2414,13 @@
                 try { actionUrlObj = normalizeSameSiteHost(new URL(rawAction, window.location.href)); } catch (_) { return; }
                 if (actionUrlObj.origin !== window.location.origin) return;
                 if (/^\/search\.php$/i.test(actionUrlObj.pathname)) {
+                    if (isMpaCompat()) return;
                     e.preventDefault();
                     submitSearchForm(form, actionUrlObj, e.submitter || null);
                     return;
                 }
                 if (isPostFormEligible(form, actionUrlObj, e.submitter || null)) {
+                    if (form.classList && form.classList.contains('rinsp-reply-refresh-free')) return;
                     e.preventDefault();
                     submitPostForm(form, actionUrlObj, e.submitter || null);
                     return;
@@ -2303,9 +2431,9 @@
                 }
             }, false);
 
-            // 4. 浏览器前进 / 后退无缝还原
+            // 4. 浏览器前进 / 后退无缝还原（MPA 兼容模式走浏览器原生历史栈）
             window.addEventListener('popstate', (e) => {
-                if (!isEnabled()) return;
+                if (!isEnabled() || isMpaCompat()) return;
                 const targetUrl = window.location.href;
                 let urlObj = null;
                 try { urlObj = new URL(targetUrl); } catch (_) { return; }
@@ -2343,6 +2471,7 @@
             start,
             navigate,
             prefetch,
+            isMpaCompat,
             clearCache: () => cache.clear(),
             getRoute: () => route
         };
@@ -2477,24 +2606,61 @@
             turbo.use(turboPlugin);
         }
 
+        function countSiteStyleSheets() {
+            if (!document.styleSheets) return 0;
+            const html = document.documentElement;
+            let count = 0;
+            for (let i = 0; i < document.styleSheets.length; i++) {
+                const sheet = document.styleSheets[i];
+                const owner = sheet && sheet.ownerNode;
+                if (owner) {
+                    if (owner.id === STYLE_ID) continue;
+                    if (theme && typeof theme.isOwnedStyle === 'function' && theme.isOwnedStyle(owner)) continue;
+                    if (isRinspStyleNode(owner)) continue;
+                    const tag = owner.tagName ? String(owner.tagName).toUpperCase() : '';
+                    // HTML 解析器生成的 <style> 总在 <head> 或 <body> 内；直接挂在 <html> 下的 <style> 为其他 document-start 脚本/扩展注入
+                    if (tag === 'STYLE' && html && owner.parentNode === html) continue;
+                    if (tag === 'STYLE') {
+                        const sid = String(owner.id || '');
+                        const scls = String(owner.className || '');
+                        if (/^(?:stylus|stylish|darkreader|adguard|ublock|rinsp|sp-)/i.test(sid) ||
+                            /(?:^|\s)(?:stylus|darkreader|rinsp-)/i.test(scls)) {
+                            continue;
+                        }
+                    }
+                }
+                const href = sheet && sheet.href ? String(sheet.href) : '';
+                if (/^(?:chrome|moz|safari-web|ms-browser)-extension:|^extension:/i.test(href)) continue;
+                count++;
+            }
+            return count;
+        }
+
         function bootStart() {
             const trace = createPerfTrace('boot (document-start)');
             const bodyEl = document.body;
-            const sheetsCount = document.styleSheets ? document.styleSheets.length : 0;
+            const rawSheetsCount = document.styleSheets ? document.styleSheets.length : 0;
+            const siteSheetsCount = countSiteStyleSheets();
             initialBootSnap = {
                 hasBody: Boolean(bodyEl),
                 bodyChildren: bodyEl ? bodyEl.childNodes.length : 0,
-                sheets: sheetsCount
+                sheets: siteSheetsCount,
+                siteSheets: siteSheetsCount,
+                rawSheets: rawSheetsCount,
+                hidden: document.visibilityState === 'hidden',
+                bootAt: perfNow()
             };
             if (trace.enabled) {
-                trace.note('at', `${Math.round(perfNow())}ms`);
+                trace.note('at', `${Math.round(initialBootSnap.bootAt)}ms`);
                 trace.note('rs', document.readyState || '');
                 trace.note('root', document.documentElement ? '1' : '0');
                 trace.note('body', bodyEl ? String(initialBootSnap.bodyChildren) : 'null');
-                trace.note('sheets', String(sheetsCount));
+                trace.note('sheets', `${siteSheetsCount}/${rawSheetsCount}`);
             }
             const ctx = makeCtx({ bootSnap: initialBootSnap });
             if (theme && typeof theme.bootStart === 'function') theme.bootStart(ctx);
+            // 记录首帧暗色样式真正落盘完成的时间戳，用于与浏览器 first-paint 精确比对
+            initialBootSnap.bootAt = perfNow();
             if (turbo && typeof turbo.bootStart === 'function') turbo.bootStart();
             trace.lap('theme');
             for (let i = 0; i < components.length; i++) {
@@ -2917,6 +3083,8 @@
         const D = 'html[data-sp-dark="1"]';
         const F = `${D}[data-sp-page="fluid"]`;
         return `
+    @view-transition{navigation:auto}
+    ::view-transition-old(root),::view-transition-new(root){animation-duration:90ms}
     ${buildPresetVarsCss()}
     html[data-sp-width="wide"]{--sp-page-width:min(94vw,1240px)}
     html[data-sp-width="ultra"]{--sp-page-width:min(95vw,1440px)}
@@ -3346,6 +3514,143 @@
     }
 
     // ==========================================
+    // [module] ui/themes/dark/styles/rinsp_compat.js
+    // ==========================================
+    /**
+     * 「凛+」强化脚本（demo.js）深色主题与宽屏共存适配样式
+     * - 仅在检测到凛+（html[data-sp-rinsp="1"]）时生效，未安装时零匹配开销
+     * - 映射全部 --rinsp-* CSS 变量到本脚本护眼三套预设，修复 1240/1440px 宽屏侧栏悬浮重叠
+     * - 保留凛+出售框色标、喜欢/屏蔽高亮与已购/已回等语义状态色
+     */
+    function buildRinspCompatCss() {
+        const R = 'html[data-sp-rinsp="1"]';
+        const DR = 'html[data-sp-dark="1"][data-sp-rinsp="1"]';
+        const RW = `${DR}[data-sp-page="fluid"][data-sp-width="wide"]`;
+        const RU = `${DR}[data-sp-page="fluid"][data-sp-width="ultra"]`;
+        return `
+    /* 凛+ 宽屏侧栏坐标自适应（仅在深色流式宽屏生效，浅色模式还原 940px 时自动恢复凛+原位） */
+    ${RW} .rinsp-notification-container{left:max(8px,calc(50vw - 675px))!important}
+    ${RW} .rinsp-spots-main{left:max(120px,calc(50vw - 638px))!important}
+    ${RW} .rinsp-tpcontrol-container,${RW} .rinsp-bmcontrol-container,${RW} .rinsp-excontrol-container{left:min(calc(100vw - 44px),calc(50vw + 634px))!important;right:auto!important}
+    ${RW} .rinsp-pinuser-main{left:min(calc(100vw - 56px),calc(50vw + 668px))!important}
+    ${RU} .rinsp-notification-container{left:max(8px,calc(50vw - 775px))!important}
+    ${RU} .rinsp-spots-main{left:max(120px,calc(50vw - 738px))!important}
+    ${RU} .rinsp-tpcontrol-container,${RU} .rinsp-bmcontrol-container,${RU} .rinsp-excontrol-container{left:min(calc(100vw - 44px),calc(50vw + 734px))!important;right:auto!important}
+    ${RU} .rinsp-pinuser-main{left:min(calc(100vw - 56px),calc(50vw + 768px))!important}
+    @media only screen and (max-width:1360px){
+    ${RW} .rinsp-notification-container{left:8px!important}
+    ${RW} .rinsp-tpcontrol-container,${RW} .rinsp-bmcontrol-container,${RW} .rinsp-excontrol-container{left:auto!important;right:8px!important}
+    }
+    @media only screen and (max-width:1560px){
+    ${RU} .rinsp-notification-container{left:8px!important}
+    ${RU} .rinsp-tpcontrol-container,${RU} .rinsp-bmcontrol-container,${RU} .rinsp-excontrol-container{left:auto!important;right:8px!important}
+    }
+
+    /* 仅当视口收窄导致凛+返回顶部贴近右下角时，上移本脚本悬浮球避让；大屏保持原位 bottom:24px */
+    @media only screen and (max-width:1140px){
+    ${R} #${FAB_ID}{bottom:98px!important}
+    ${R} #${LATE_HINT_ID}{bottom:144px!important}
+    }
+    @media only screen and (max-width:1460px){
+    ${RW} #${FAB_ID}{bottom:98px!important}
+    ${RW} #${LATE_HINT_ID}{bottom:144px!important}
+    }
+    @media only screen and (max-width:1660px){
+    ${RU} #${FAB_ID}{bottom:98px!important}
+    ${RU} #${LATE_HINT_ID}{bottom:144px!important}
+    }
+
+    /* 映射凛+ CSS 变量到本脚本当前护眼暗黑预设 */
+    ${DR}{
+    --rinsp-active-toggler-bg-color:var(--sp-bg-elevated);
+    --rinsp-active-toggler-fg-color:var(--sp-text-heading);
+    --rinsp-visited-link-color:var(--sp-text-muted);
+    --rinsp-visited-link-hover-color:var(--sp-text-title);
+    --rinsp-visited-update-color:var(--sp-s5);
+    --rinsp-visited-update-border-color:rgba(210,168,255,.45);
+    --rinsp-blocked-row-bg:var(--sp-bg-subheader);
+    --rinsp-blocked-row-label-color:var(--sp-text-muted);
+    --rinsp-avatar-replace-default-text-color:var(--sp-text-secondary);
+    --rinsp-avatar-replace-default-border-color:var(--sp-border);
+    --rinsp-avatar-replace-default-bg:var(--sp-bg-alt);
+    --rinsp-cell-background-grey-out:rgba(131,143,163,.14);
+    --rinsp-cell-background-auto-watch:rgba(242,166,90,.14);
+    --rinsp-cell-background-hgt-new:rgba(242,166,90,.18);
+    --rinsp-cell-background-hgt-err:rgba(255,123,114,.18);
+    --rinsp-cell-background-active:var(--sp-accent-soft);
+    --rinsp-lightest-bg-color:var(--sp-bg-surface);
+    --rinsp-darkest-text-color:var(--sp-text-primary);
+    --rinsp-text-color-orange:var(--sp-s2);
+    --rinsp-text-color-green:var(--sp-s3);
+    --rinsp-text-color-red:var(--sp-s1);
+    --rinsp-text-color-blue:var(--sp-s4);
+    --rinsp-text-color-violet:var(--sp-s5);
+    --rinsp-text-color-grey:var(--sp-text-secondary);
+    --rinsp-infscroll-divider-text-color:var(--sp-text-secondary);
+    --rinsp-infscroll-divider-border-color:var(--sp-border-strong);
+    --rinsp-infscroll-divider-background:var(--sp-bg-header);
+    --rinsp-infscroll-loader-border-color:var(--sp-border-strong);
+    --rinsp-infscroll-loader-background:var(--sp-bg-surface);
+    --rinsp-infscroll-loader-progress:var(--sp-bg-elevated);
+    --rinsp-image-masking-filter:contrast(0%) brightness(32%) drop-shadow(0px 0px 1px #c8d2e2);
+    }
+
+    /* 凛+ 高频专属组件深色精修（浮窗、快捷菜单、筛选栏、出售框色标、短消息与评分面板） */
+    ${DR} .rinsp-quick-action-overlay{background:transparent!important;border:0!important;box-shadow:none!important;color:var(--sp-text-primary)!important}
+    ${DR} .rinsp-quick-action-overlay:hover>label{opacity:.75}
+    ${DR} .rinsp-quick-action-overlay:focus{background:var(--sp-bg-surface)!important;color:var(--sp-text-primary)!important;border:1px solid var(--sp-border-strong)!important;border-radius:8px!important;padding:8px 10px!important;box-shadow:0 12px 32px rgba(0,0,0,.55)!important;outline:none!important}
+    ${DR} .rinsp-quick-action-overlay:focus>label{filter:none!important;opacity:1!important;border-bottom:1px solid var(--sp-border)!important;padding-bottom:4px!important;margin-bottom:6px!important;color:var(--sp-text-heading)!important}
+    ${DR} .rinsp-quick-action-overlay:focus>label::after{color:var(--sp-text-secondary)!important;margin-left:4px}
+    ${DR} .rinsp-quick-action{padding:3px 6px!important;border-radius:4px!important}
+    ${DR} .rinsp-quick-action,${DR} .rinsp-quick-action::before{color:var(--sp-text-primary)!important}
+    ${DR} .rinsp-quick-action:hover{background:var(--sp-bg-hover)!important;color:var(--sp-accent)!important}
+    ${DR} .rinsp-quick-action:hover::before{color:var(--sp-accent)!important;opacity:1!important}
+    ${DR} .rinsp-quick-action-divider{border-top-color:var(--sp-border)!important;background:transparent!important}
+    ${DR} .rinsp-notification-item,${DR} .rinsp-excontrol-item{background:var(--sp-bg-elevated)!important;color:var(--sp-text-secondary)!important;border:1px solid var(--sp-border-strong)!important;border-radius:6px!important;box-shadow:0 2px 8px rgba(0,0,0,.35)!important}
+    ${DR} .rinsp-excontrol-item.rinsp-active{background:var(--rinsp-active-toggler-bg-color)!important;color:var(--rinsp-active-toggler-fg-color)!important}
+    ${DR} .rinsp-notification-item.rinsp-notification-item-type-pm{background:rgba(88,166,255,.16)!important;color:var(--sp-s4)!important}
+    ${DR} .rinsp-notification-item.rinsp-status-error{background:rgba(255,123,114,.16)!important;color:var(--sp-s1)!important}
+    ${DR} .rinsp-common-popup-menu,${DR} .rinsp-common-popup-menu>.bor{background:var(--sp-bg-surface)!important;color:var(--sp-text-primary)!important;border-color:var(--sp-border-strong)!important;border-radius:8px!important}
+    ${DR} .rinsp-dialog-modal-mask{background:rgba(4,7,12,.72)!important}
+    ${DR} .rinsp-config-item-tip{color:var(--sp-text-secondary)!important}
+    ${DR} .rinsp-auto-watch-toggle,${DR} .rinsp-check-now{background:var(--sp-bg-elevated)!important;color:var(--sp-text-primary)!important;border:1px solid var(--sp-border-strong)!important}
+    ${DR} .rinsp-auto-watch-toggle:hover,${DR} .rinsp-check-now:hover{background:var(--sp-bg-hover)!important;color:var(--sp-accent)!important}
+    ${DR} .rinsp-quick-filter-box{background:var(--sp-bg-alt)!important;border-color:var(--sp-border)!important;color:var(--sp-text-primary)!important}
+    ${DR} .rinsp-quick-filter-box>.rinsp-quick-filter-bought-checkbox{background:rgba(242,166,90,.16)!important;color:var(--sp-s2)!important}
+    ${DR} .rinsp-quick-filter-box>.rinsp-quick-filter-replied-checkbox{background:rgba(121,192,255,.16)!important;color:var(--sp-s4)!important}
+    ${DR} .rinsp-quick-filter-box>.rinsp-quick-filter-notmine-checkbox{background:rgba(210,168,255,.16)!important;color:var(--sp-s5)!important}
+    ${DR} .rinsp-sharetype-filter{background:var(--sp-bg-alt)!important;border:1px solid var(--sp-border)!important;border-radius:6px!important}
+    ${DR} .rinsp-sharetype-filter>.rinsp-sharetype-item{color:var(--sp-text-secondary)!important;background:var(--sp-bg-elevated)!important;border-color:var(--sp-border-strong)!important}
+    ${DR} .rinsp-sharetype-filter>.rinsp-sharetype-item:hover{color:var(--sp-accent)!important;border-color:var(--sp-accent)!important}
+    ${DR} .rinsp-pinuser-item-face>div{background-color:var(--sp-bg-surface)!important;border-color:var(--sp-border)!important}
+    ${DR} .rinsp-pinuser-item:hover .rinsp-pinuser-item-face>div{background-color:var(--sp-bg-hover)!important}
+    ${DR} .rinsp-userframe-userinfo{background:linear-gradient(to bottom,transparent 0%,var(--sp-bg-alt) 85%)!important;color:var(--sp-text-primary)!important}
+    ${DR} .rinsp-userframe-udata-online>dd,${DR} .rinsp-userframe-udata-login{color:var(--sp-text-secondary)!important}
+    ${DR} th.r_two>.user-pic.rinsp-userpic-sticky{background-color:var(--sp-bg-alt)!important}
+    ${DR} .rinsp-top-announcement-row.rinsp-announcement-folded{background:var(--sp-bg-subheader)!important}
+    ${DR} .rinsp-batchsel-form-item-unchecked{background:var(--sp-bg-subheader)!important}
+    ${DR} .rinsp-batchsel-form-item-checked{background:linear-gradient(to right,rgba(111,221,139,.14) 0%,transparent 50%)!important}
+    ${DR} .rinsp-batchping-form-item-unscore{background:linear-gradient(to right,rgba(255,123,114,.14) 0%,transparent 50%)!important}
+    ${DR} .rinsp-thread-filter-like:not(.rinsp-thread-filter-dislike){background:linear-gradient(to right,var(--sp-s3) 2px,rgba(111,221,139,.07) 3px,transparent 45%)!important}
+    ${DR} .rinsp-thread-filter-pinned .tr1 .r_two,${DR} .rinsp-thread-filter-pinned th.r_two>.rinsp-userpic-sticky{background-color:var(--sp-bg-header)!important}
+    ${DR} .rinsp-filter-ignored .r_one{background:transparent!important}
+    ${DR} .rinsp-visited-thread-view-mode .rinsp-thread-visited:not(:hover){opacity:.72}
+    ${DR} .rinsp-reply-refresh-free.rinsp-refresh-free-submitting::after{background:rgba(10,14,22,.65)!important}
+    ${DR} .rinsp-message-selection-panel{background:var(--sp-bg-surface)!important;border-color:var(--sp-border)!important;color:var(--sp-text-primary)!important}
+    ${DR} .rinsp-pm-origin-body{border-color:var(--sp-border)!important}
+    ${DR} .rinsp-input-max-hint{color:var(--sp-text-secondary)!important;font-size:12px!important}
+    ${DR} .rinsp-input-max-hint.rinsp-input-max-exceeded{color:var(--sp-s1)!important}
+    ${DR} .quote.jumbotron.rinsp-sell-free .btn-danger{background:rgba(88,166,255,.18)!important;color:var(--sp-s4)!important;border-color:rgba(88,166,255,.45)!important}
+    ${DR} .quote.jumbotron.rinsp-sell-5 .btn-danger{background:rgba(242,166,90,.2)!important;color:var(--sp-s2)!important;border-color:rgba(242,166,90,.48)!important}
+    ${DR} .quote.jumbotron.rinsp-sell-99999 .btn-danger{background:var(--sp-bg-elevated)!important;color:var(--sp-text-secondary)!important;border-color:var(--sp-border-strong)!important;font-weight:500!important}
+    ${DR} .rinsp-quickping-subject{background:var(--sp-bg-surface)!important;color:var(--sp-text-primary)!important}
+    ${DR} .rinsp-quickping-preview-section,${DR} .rinsp-quickping-form dd{color:var(--sp-text-primary)!important}
+    ${DR} .h2 a.rinsp-instantping-button{color:var(--sp-s3)!important}
+    ${DR}[data-sp-path="search"] form[data-sp-search-form="1"] [class*="rinsp-"]{max-width:100%!important;box-sizing:border-box!important}
+    `;
+    }
+
+    // ==========================================
     // [module] ui/themes/dark/styles/components.js
     // ==========================================
     function buildComponentsCss() {
@@ -3537,7 +3842,7 @@
     }
 
     function buildMainCss() {
-        return [buildBaseCss(), buildPagesCss(), buildComponentsCss()].join('\n');
+        return [buildBaseCss(), buildPagesCss(), buildComponentsCss(), buildRinspCompatCss()].join('\n');
     }
 
     function buildIframeCss(presetKey, isEditor) {
@@ -3700,7 +4005,7 @@
         for (let i = 0; i < document.styleSheets.length; i++) {
             const sheet = document.styleSheets[i];
             const owner = sheet.ownerNode;
-            if (owner && (owner.id === STYLE_ID || owner.id === AUTO_STYLE_ID || (owner.getAttribute && owner.getAttribute('data-sp-ui-style') === '1'))) continue;
+            if (owner && (owner.id === STYLE_ID || owner.id === AUTO_STYLE_ID || (owner.getAttribute && owner.getAttribute('data-sp-ui-style') === '1') || isRinspStyleNode(owner))) continue;
             try {
                 const css = compileSheetCached(sheet);
                 if (css) parts.push(css);
@@ -3808,6 +4113,8 @@
             else root.removeAttribute('data-sp-path');
             root.setAttribute('data-sp-icons', cfg.replaceIcons ? '1' : '0');
             root.setAttribute('data-sp-dim-img', cfg.dimImages ? '1' : '0');
+            if (isRinspPresent()) root.setAttribute('data-sp-rinsp', '1');
+            else root.removeAttribute('data-sp-rinsp');
             if (dark) {
                 root.style.setProperty('background-color', PRESETS[cfg.preset].vars['--sp-bg-base'], 'important');
                 root.style.setProperty('color-scheme', 'dark');
@@ -3968,7 +4275,12 @@
                     }, true);
                     if (typeof window !== 'undefined' && window.addEventListener) {
                         window.addEventListener('load', () => {
-                            if (store.isDarkEffective()) adaptSameOriginIframes();
+                            // 凛+ 在 complete 阶段会调用 documentElement.removeAttribute('style')，load 后补一次 applyRoot 恢复首帧锁色与 data-sp-rinsp
+                            if (isRinspPresent()) applyRoot();
+                            if (store.isDarkEffective()) {
+                                if (isRinspPresent() && autoStyleEl) recompileSiteStylesheets(autoStyleEl);
+                                adaptSameOriginIframes();
+                            }
                         }, { once: true });
                     }
                 }
@@ -4289,6 +4601,8 @@
             if (!store.getRoute().fid || !d.body) return;
             const table = d.getElementById('ajaxtable');
             if (!table) return;
+            // 若凛+已挂载论坛公告折叠控件，则让出置顶区折叠以免双重隐藏冲突
+            if (table.querySelector && table.querySelector('.rinsp-announcement-toggler, .rinsp-top-announcement-row')) return;
 
             const allRows = Array.from(table.querySelectorAll('tr'));
             if (!allRows.length) return;
@@ -4358,6 +4672,19 @@
             syncUI();
         }
 
+        function yieldToRinspIfPresent() {
+            const table = document.getElementById && document.getElementById('ajaxtable');
+            if (!table || !(table.querySelector && table.querySelector('.rinsp-announcement-toggler, .rinsp-top-announcement-row'))) return;
+            if (pinToggleRow && pinToggleRow.parentNode) pinToggleRow.remove();
+            pinToggleRow = null;
+            pinnedCount = 0;
+            const marked = table.querySelectorAll ? table.querySelectorAll('[data-sp-pinned="1"], [data-sp-normal-sep="1"]') : [];
+            for (let i = 0; i < marked.length; i++) {
+                marked[i].removeAttribute('data-sp-pinned');
+                marked[i].removeAttribute('data-sp-normal-sep');
+            }
+        }
+
         return {
             id: 'pinned-threads',
             routes: ['thread'],
@@ -4367,6 +4694,7 @@
                 pinToggleRow = null;
                 pinnedCount = 0;
             },
+            recheck: yieldToRinspIfPresent,
             syncUI
         };
     }
@@ -4915,20 +5243,27 @@
             }
 
             if (activeTitleBadge && activeTitleBadge.isConnected && st.title) {
-                const t = st.title;
-                let badgeText = '';
-                if (t.maxChars > 0) {
-                    badgeText = (t.maxBytes > 0 && t.bytes > t.maxBytes)
-                        ? `${t.bytes}/${t.maxBytes}B 超限`
-                        : `${t.chars}/${t.maxChars} 字`;
-                } else if (t.maxBytes > 0) {
-                    badgeText = `${t.bytes}/${t.maxBytes}B`;
+                const rinspHint = activeTitleBadge.parentNode && activeTitleBadge.parentNode.querySelector &&
+                    activeTitleBadge.parentNode.querySelector('.rinsp-input-max-hint');
+                if (rinspHint) {
+                    activeTitleBadge.style.display = 'none';
+                } else {
+                    if (activeTitleBadge.style && activeTitleBadge.style.display === 'none') activeTitleBadge.style.display = '';
+                    const t = st.title;
+                    let badgeText = '';
+                    if (t.maxChars > 0) {
+                        badgeText = (t.maxBytes > 0 && t.bytes > t.maxBytes)
+                            ? `${t.bytes}/${t.maxBytes}B 超限`
+                            : `${t.chars}/${t.maxChars} 字`;
+                    } else if (t.maxBytes > 0) {
+                        badgeText = `${t.bytes}/${t.maxBytes}B`;
+                    }
+                    activeTitleBadge.textContent = badgeText;
+                    activeTitleBadge.setAttribute('title', `标题：${t.chars} 字 / ${t.bytes} 字节${t.maxBytes ? `（上限 ${t.maxChars ? `${t.maxChars} 字 / ` : ''}${t.maxBytes} 字节）` : ''}`);
+                    const tState = t.over ? 'error' : (t.near ? 'warn' : '');
+                    if (tState) activeTitleBadge.setAttribute('data-sp-count-state', tState);
+                    else activeTitleBadge.removeAttribute('data-sp-count-state');
                 }
-                activeTitleBadge.textContent = badgeText;
-                activeTitleBadge.setAttribute('title', `标题：${t.chars} 字 / ${t.bytes} 字节${t.maxBytes ? `（上限 ${t.maxChars ? `${t.maxChars} 字 / ` : ''}${t.maxBytes} 字节）` : ''}`);
-                const tState = t.over ? 'error' : (t.near ? 'warn' : '');
-                if (tState) activeTitleBadge.setAttribute('data-sp-count-state', tState);
-                else activeTitleBadge.removeAttribute('data-sp-count-state');
             }
         }
 
@@ -5151,6 +5486,7 @@
                     updateUI();
                 }
             },
+            recheck: updateUI,
             unmount
         };
     }
@@ -5187,6 +5523,9 @@
         function handleBrokenImage(img) {
             if (!img || img.nodeType !== 1 || img.tagName !== 'IMG') return;
             if (img.getAttribute('data-sp-img-fallback')) return;
+            // 兼容凛+延迟加载与安全模式占位图，避免把 defer 占位 GIF 误判为破损图
+            if (img.hasAttribute('data-rinsp-defer-src') || (img.classList && img.classList.contains('rinsp-img-loading'))) return;
+            if (document.documentElement && document.documentElement.classList && document.documentElement.classList.contains('rinsp-safe-mode')) return;
             const rawSrc = img.getAttribute('src') || img.src || '';
             if (!rawSrc || /^data:|^blob:/i.test(rawSrc)) return;
 
@@ -5323,6 +5662,88 @@
     }
 
     // ==========================================
+    // [module] ui/components/rinsp_compat.js
+    // ==========================================
+    /**
+     * 「凛+」共存检测与运行期协调组件
+     * - 覆盖凛+异步初始化（interactive/complete 之后）的时间差，同步 data-sp-rinsp、恢复 html 锁色
+     * - 协调标题字数徽章与置顶公告折叠避让，并在双暗黑同时开启时给出一次性轻提示
+     */
+    function createRinspCompatComponent(options) {
+        const opts = options || {};
+        const store = opts.store;
+        const theme = opts.theme;
+        const notify = typeof opts.onNotice === 'function' ? opts.onNotice : null;
+        const onDetected = typeof opts.onDetected === 'function' ? opts.onDetected : null;
+        let delayTimer = null;
+        let loadBound = false;
+        let dualWarned = false;
+
+        function maybeWarnDualDark() {
+            if (dualWarned || !notify || !store || !store.isDarkEffective() || !isRinspDarkActive()) return;
+            try {
+                if (typeof sessionStorage !== 'undefined' && sessionStorage && sessionStorage.getItem('sp_dark_rinsp_dual_warned') === '1') {
+                    dualWarned = true;
+                    return;
+                }
+                if (typeof sessionStorage !== 'undefined' && sessionStorage) {
+                    sessionStorage.setItem('sp_dark_rinsp_dual_warned', '1');
+                }
+            } catch (_) { /* ignore */ }
+            dualWarned = true;
+            notify({
+                level: 'info',
+                title: '检测到「凛+」暗黑模式同时开启',
+                message: '两套暗黑同时开启可能导致双重反色。建议在凛+悬浮菜单（⚙️ → 关闭暗黑模式）关闭凛+自带暗黑，由本脚本统一提供深色主题与凛+适配。'
+            });
+        }
+
+        function syncCompat() {
+            const present = isRinspPresent();
+            const root = document.documentElement;
+            if (!present) {
+                if (root && root.getAttribute && root.getAttribute('data-sp-rinsp') === '1') {
+                    root.removeAttribute('data-sp-rinsp');
+                }
+                return;
+            }
+            if (root && root.getAttribute && root.getAttribute('data-sp-rinsp') !== '1') {
+                root.setAttribute('data-sp-rinsp', '1');
+            }
+            if (theme && typeof theme.applyRoot === 'function') theme.applyRoot();
+            if (onDetected) onDetected();
+            maybeWarnDualDark();
+        }
+
+        return {
+            id: 'rinsp-compat',
+            routes: '*',
+            bindGlobal() {
+                if (loadBound) return;
+                loadBound = true;
+                if (typeof window !== 'undefined' && window.addEventListener) {
+                    window.addEventListener('load', () => {
+                        syncCompat();
+                        clearTimeout(delayTimer);
+                        delayTimer = setTimeout(syncCompat, 180);
+                    }, { once: true });
+                }
+            },
+            mount() {
+                syncCompat();
+                clearTimeout(delayTimer);
+                delayTimer = setTimeout(syncCompat, 180);
+            },
+            afterHydrate: syncCompat,
+            update: maybeWarnDualDark,
+            unmount() {
+                clearTimeout(delayTimer);
+                delayTimer = null;
+            }
+        };
+    }
+
+    // ==========================================
     // [module] ui/components/late_boot_hint.js
     // ==========================================
     function getNavigationType() {
@@ -5335,6 +5756,29 @@
         return '';
     }
 
+    function getFirstPaintTime() {
+        try {
+            if (typeof performance !== 'undefined' && performance && typeof performance.getEntriesByType === 'function') {
+                const list = performance.getEntriesByType('paint');
+                if (list && list.length) {
+                    let fcp = null;
+                    for (let i = 0; i < list.length; i++) {
+                        const entry = list[i];
+                        if (!entry || typeof entry.startTime !== 'number' || !(entry.startTime > 0)) continue;
+                        if (entry.name === 'first-paint') return entry.startTime;
+                        if (entry.name === 'first-contentful-paint' && fcp === null) fcp = entry.startTime;
+                    }
+                    if (fcp !== null) return fcp;
+                }
+            }
+        } catch (_) { /* ignore */ }
+        return null;
+    }
+
+    function supportsPaintTiming() {
+        return typeof PerformancePaintTiming === 'function';
+    }
+
     function readLateHintState() {
         const saved = readStoreValue(LATE_HINT_STORAGE_KEY);
         return {
@@ -5345,14 +5789,28 @@
 
     /**
      * 注入偏晚（冷启动/刷新白闪）自检提示组件
-     * - 仅在首屏 navigate / reload 且连续 LATE_HINT_THRESHOLD 次检测到注入偏晚时弹出
+     * - 仅在首屏 navigate / reload 且真实发生白闪（排除凛+等其他 document-start 插件样式表，并结合 first-paint 校验）连续 LATE_HINT_THRESHOLD 次时弹出
      * - 切到 UserScripts API Dynamic 或 Firefox 等真 document-start 环境后自动清零不再出现
      */
     function createLateBootHintComponent(options) {
         const store = options.store;
         let hintEl = null;
+        let deferTimer = null;
+        let deferLoadHandler = null;
+
+        function cancelDeferred() {
+            if (deferTimer !== null) {
+                clearTimeout(deferTimer);
+                deferTimer = null;
+            }
+            if (deferLoadHandler && typeof window.removeEventListener === 'function') {
+                window.removeEventListener('load', deferLoadHandler);
+            }
+            deferLoadHandler = null;
+        }
 
         function close() {
+            cancelDeferred();
             if (hintEl && hintEl.parentNode) hintEl.remove();
             hintEl = null;
         }
@@ -5455,6 +5913,23 @@
             hintEl = el;
         }
 
+        function applyDecision(isLate) {
+            const state = readLateHintState();
+            if (!isLate) {
+                if (state.streak !== 0) {
+                    writeStoreValue(LATE_HINT_STORAGE_KEY, { streak: 0, dismissed: state.dismissed });
+                }
+                close();
+                return;
+            }
+            if (state.dismissed) return;
+            const nextStreak = state.streak + 1;
+            writeStoreValue(LATE_HINT_STORAGE_KEY, { streak: nextStreak, dismissed: false });
+            if (nextStreak >= LATE_HINT_THRESHOLD) {
+                show();
+            }
+        }
+
         return {
             id: 'late-boot-hint',
             routes: '*',
@@ -5464,21 +5939,38 @@
                 const navType = getNavigationType();
                 if (navType !== 'navigate' && navType !== 'reload') return;
 
-                const state = readLateHintState();
-                const isLate = Boolean(ctx.bootSnap.hasBody || ctx.bootSnap.sheets > 0);
-                if (!isLate) {
-                    if (state.streak !== 0) {
-                        writeStoreValue(LATE_HINT_STORAGE_KEY, { streak: 0, dismissed: state.dismissed });
-                    }
-                    close();
+                const siteSheets = typeof ctx.bootSnap.siteSheets === 'number' ? ctx.bootSnap.siteSheets : (ctx.bootSnap.sheets || 0);
+                const domLate = Boolean(ctx.bootSnap.hasBody || siteSheets > 0);
+                if (!domLate) {
+                    applyDecision(false);
                     return;
                 }
-                if (state.dismissed) return;
-                const nextStreak = state.streak + 1;
-                writeStoreValue(LATE_HINT_STORAGE_KEY, { streak: nextStreak, dismissed: false });
-                if (nextStreak >= LATE_HINT_THRESHOLD) {
-                    show();
+                if (ctx.bootSnap.hidden || document.visibilityState === 'hidden') return;
+
+                const fp = getFirstPaintTime();
+                if (fp !== null && typeof ctx.bootSnap.bootAt === 'number') {
+                    applyDecision(ctx.bootSnap.bootAt >= fp);
+                    return;
                 }
+                if (supportsPaintTiming() && typeof ctx.bootSnap.bootAt === 'number') {
+                    let settled = false;
+                    const finalize = () => {
+                        if (settled) return;
+                        settled = true;
+                        cancelDeferred();
+                        if (!store.isDarkEffective()) return;
+                        if (ctx.bootSnap.hidden || document.visibilityState === 'hidden') return;
+                        const lateFp = getFirstPaintTime();
+                        applyDecision(lateFp !== null ? ctx.bootSnap.bootAt >= lateFp : false);
+                    };
+                    deferLoadHandler = finalize;
+                    if (typeof window.addEventListener === 'function') {
+                        window.addEventListener('load', deferLoadHandler, { once: true });
+                    }
+                    deferTimer = setTimeout(finalize, document.readyState === 'complete' ? 60 : 200);
+                    return;
+                }
+                applyDecision(true);
             },
             update() {
                 if (!store.isDarkEffective()) close();
@@ -5566,6 +6058,14 @@
             const memoryHint = (boardOverrideCount || hasGlobalOverride)
                 ? `当前已有 ${boardOverrideCount} 个版块单独记忆`
                 : '当前所有版块均按上方默认开关生效';
+            const rinspPresent = isRinspPresent();
+            const rinspDualDark = rinspPresent && store.isDarkEffective() && isRinspDarkActive();
+            const turboDesc = rinspPresent
+                ? '已检测到「凛+」：自动启用 MPA 兼容加速（原生悬停预取 + 平滑过渡），完整保留凛+全部功能'
+                : '悬停/按下提前预加载，站内无缝切换 0 白屏（支持原地购买、发帖/回复与投票）';
+            const darkModeDesc = rinspDualDark
+                ? '<div class="sp-set-desc">⚠️ 检测到凛+自带暗黑同时开启，建议在凛+菜单关闭以防双重反色</div>'
+                : (rinspPresent ? '<div class="sp-set-desc">已自动启用「凛+」深色主题与宽屏侧栏共存适配</div>' : '');
 
             return `
                 <div id="sp-dark-settings-modal" role="dialog" aria-modal="true" aria-label="南+ 深色模式设置">
@@ -5580,7 +6080,7 @@
                         <div class="sp-set-section">
                             <div class="sp-set-sec-title">外观与布局</div>
                             <div class="sp-set-row">
-                                <div class="sp-set-info"><div class="sp-set-name">深色模式</div></div>
+                                <div class="sp-set-info"><div class="sp-set-name">深色模式</div>${darkModeDesc}</div>
                                 <div class="sp-set-seg">${seg('mode', [['dark', '始终深色'], ['auto', '跟随系统'], ['light', '关闭']], cfg.mode)}</div>
                             </div>
                             <div class="sp-set-row">
@@ -5612,7 +6112,7 @@
 
                         <div class="sp-set-section">
                             <div class="sp-set-sec-title">极速浏览与界面细节</div>
-                            ${sw('turboNav', cfg.turboNav, '无闪极速切页与预加载', '悬停/按下提前预加载，站内无缝切换 0 白屏（支持原地购买解锁）')}
+                            ${sw('turboNav', cfg.turboNav, '无闪极速切页与预加载', turboDesc)}
                             ${sw('replaceIcons', cfg.replaceIcons, '矢量图标替换（去白底）', '首帧原生 CSS 将旧版白底图标替换为高清透明 SVG')}
                             ${sw('dimImages', cfg.dimImages, '帖子配图夜间柔光', '略微降低帖子正文配图亮度（悬停恢复原亮）')}
                             ${sw('showButton', cfg.showButton, '右下角悬浮按钮', '左键切换深/浅色，右键打开本设置面板')}
@@ -6009,6 +6509,7 @@
     };
 
     const noticeComp = createTurboNoticeComponent();
+    const wordCountComp = createWordCountComponent({ onNotice: (payload) => noticeComp.onNotice(payload) });
     boardAnnComp = createBoardAnnouncementComponent({
         store: appStore,
         onCollapseChange: () => darkTheme.applyCollapseRootState(appStore.getRoute())
@@ -6019,6 +6520,15 @@
     });
     settingsComp = createSettingsModalComponent({ store: appStore, actions: appActions });
     menuComp = createMenuShortcutsComponent({ store: appStore, actions: appActions });
+    const rinspCompatComp = createRinspCompatComponent({
+        store: appStore,
+        theme: darkTheme,
+        onNotice: (payload) => noticeComp.onNotice(payload),
+        onDetected: () => {
+            if (pinnedComp && typeof pinnedComp.recheck === 'function') pinnedComp.recheck();
+            if (wordCountComp && typeof wordCountComp.recheck === 'function') wordCountComp.recheck();
+        }
+    });
 
     uiManager = createUiManager({
         turbo,
@@ -6031,8 +6541,9 @@
             pinnedComp,
             createModeratorColumnsComponent({ store: appStore }),
             createPageEnhancersComponent(),
-            createWordCountComponent({ onNotice: (payload) => noticeComp.onNotice(payload) }),
+            wordCountComp,
             createBrokenImagesComponent({ store: appStore }),
+            rinspCompatComp,
             createLateBootHintComponent({ store: appStore }),
             createFabComponent({ store: appStore, actions: appActions }),
             settingsComp,

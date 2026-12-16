@@ -13,7 +13,8 @@ const outFile = path.join(rootDir, 'spring_plus_dark.js');
 const CORE_MODULES = [
     'core/router.js',
     'core/storage.js',
-    'core/perf.js'
+    'core/perf.js',
+    'core/compat.js'
 ];
 
 // 第 2 层：独立响应式 Turbo 引擎（可脱离任何 UI 主题独立运行，通过插件钩子对接任意 UI）
@@ -35,6 +36,7 @@ const DARK_THEME_MODULES = [
     'ui/themes/dark/icons.js',
     'ui/themes/dark/styles/base.js',
     'ui/themes/dark/styles/pages.js',
+    'ui/themes/dark/styles/rinsp_compat.js',
     'ui/themes/dark/styles/components.js',
     'ui/themes/dark/css_compiler.js',
     'ui/themes/dark/theme.js'
@@ -49,6 +51,7 @@ const UI_COMPONENT_MODULES = [
     'ui/components/page_enhancers.js',
     'ui/components/word_count.js',
     'ui/components/broken_images.js',
+    'ui/components/rinsp_compat.js',
     'ui/components/late_boot_hint.js',
     'ui/components/fab.js',
     'ui/components/settings_modal.js',

@@ -8,6 +8,29 @@ function getNavigationType() {
     return '';
 }
 
+function getFirstPaintTime() {
+    try {
+        if (typeof performance !== 'undefined' && performance && typeof performance.getEntriesByType === 'function') {
+            const list = performance.getEntriesByType('paint');
+            if (list && list.length) {
+                let fcp = null;
+                for (let i = 0; i < list.length; i++) {
+                    const entry = list[i];
+                    if (!entry || typeof entry.startTime !== 'number' || !(entry.startTime > 0)) continue;
+                    if (entry.name === 'first-paint') return entry.startTime;
+                    if (entry.name === 'first-contentful-paint' && fcp === null) fcp = entry.startTime;
+                }
+                if (fcp !== null) return fcp;
+            }
+        }
+    } catch (_) { /* ignore */ }
+    return null;
+}
+
+function supportsPaintTiming() {
+    return typeof PerformancePaintTiming === 'function';
+}
+
 function readLateHintState() {
     const saved = readStoreValue(LATE_HINT_STORAGE_KEY);
     return {
@@ -18,14 +41,28 @@ function readLateHintState() {
 
 /**
  * 注入偏晚（冷启动/刷新白闪）自检提示组件
- * - 仅在首屏 navigate / reload 且连续 LATE_HINT_THRESHOLD 次检测到注入偏晚时弹出
+ * - 仅在首屏 navigate / reload 且真实发生白闪（排除凛+等其他 document-start 插件样式表，并结合 first-paint 校验）连续 LATE_HINT_THRESHOLD 次时弹出
  * - 切到 UserScripts API Dynamic 或 Firefox 等真 document-start 环境后自动清零不再出现
  */
 function createLateBootHintComponent(options) {
     const store = options.store;
     let hintEl = null;
+    let deferTimer = null;
+    let deferLoadHandler = null;
+
+    function cancelDeferred() {
+        if (deferTimer !== null) {
+            clearTimeout(deferTimer);
+            deferTimer = null;
+        }
+        if (deferLoadHandler && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('load', deferLoadHandler);
+        }
+        deferLoadHandler = null;
+    }
 
     function close() {
+        cancelDeferred();
         if (hintEl && hintEl.parentNode) hintEl.remove();
         hintEl = null;
     }
@@ -128,6 +165,23 @@ function createLateBootHintComponent(options) {
         hintEl = el;
     }
 
+    function applyDecision(isLate) {
+        const state = readLateHintState();
+        if (!isLate) {
+            if (state.streak !== 0) {
+                writeStoreValue(LATE_HINT_STORAGE_KEY, { streak: 0, dismissed: state.dismissed });
+            }
+            close();
+            return;
+        }
+        if (state.dismissed) return;
+        const nextStreak = state.streak + 1;
+        writeStoreValue(LATE_HINT_STORAGE_KEY, { streak: nextStreak, dismissed: false });
+        if (nextStreak >= LATE_HINT_THRESHOLD) {
+            show();
+        }
+    }
+
     return {
         id: 'late-boot-hint',
         routes: '*',
@@ -137,21 +191,38 @@ function createLateBootHintComponent(options) {
             const navType = getNavigationType();
             if (navType !== 'navigate' && navType !== 'reload') return;
 
-            const state = readLateHintState();
-            const isLate = Boolean(ctx.bootSnap.hasBody || ctx.bootSnap.sheets > 0);
-            if (!isLate) {
-                if (state.streak !== 0) {
-                    writeStoreValue(LATE_HINT_STORAGE_KEY, { streak: 0, dismissed: state.dismissed });
-                }
-                close();
+            const siteSheets = typeof ctx.bootSnap.siteSheets === 'number' ? ctx.bootSnap.siteSheets : (ctx.bootSnap.sheets || 0);
+            const domLate = Boolean(ctx.bootSnap.hasBody || siteSheets > 0);
+            if (!domLate) {
+                applyDecision(false);
                 return;
             }
-            if (state.dismissed) return;
-            const nextStreak = state.streak + 1;
-            writeStoreValue(LATE_HINT_STORAGE_KEY, { streak: nextStreak, dismissed: false });
-            if (nextStreak >= LATE_HINT_THRESHOLD) {
-                show();
+            if (ctx.bootSnap.hidden || document.visibilityState === 'hidden') return;
+
+            const fp = getFirstPaintTime();
+            if (fp !== null && typeof ctx.bootSnap.bootAt === 'number') {
+                applyDecision(ctx.bootSnap.bootAt >= fp);
+                return;
             }
+            if (supportsPaintTiming() && typeof ctx.bootSnap.bootAt === 'number') {
+                let settled = false;
+                const finalize = () => {
+                    if (settled) return;
+                    settled = true;
+                    cancelDeferred();
+                    if (!store.isDarkEffective()) return;
+                    if (ctx.bootSnap.hidden || document.visibilityState === 'hidden') return;
+                    const lateFp = getFirstPaintTime();
+                    applyDecision(lateFp !== null ? ctx.bootSnap.bootAt >= lateFp : false);
+                };
+                deferLoadHandler = finalize;
+                if (typeof window.addEventListener === 'function') {
+                    window.addEventListener('load', deferLoadHandler, { once: true });
+                }
+                deferTimer = setTimeout(finalize, document.readyState === 'complete' ? 60 : 200);
+                return;
+            }
+            applyDecision(true);
         },
         update() {
             if (!store.isDarkEffective()) close();

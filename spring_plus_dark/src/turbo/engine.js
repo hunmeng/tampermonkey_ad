@@ -15,6 +15,7 @@
 function createTurboEngine(options) {
     const opts = options || {};
     const isEnabled = typeof opts.isEnabled === 'function' ? opts.isEnabled : () => true;
+    const isMpaCompat = typeof opts.isMpaCompat === 'function' ? opts.isMpaCompat : () => isRinspPresent();
     const cache = createPageCache(opts.cache);
     const runtime = createPhpwindRuntime();
     const plugins = Array.isArray(opts.plugins) ? opts.plugins.slice() : [];
@@ -26,6 +27,50 @@ function createTurboEngine(options) {
     let hoverHref = '';
     let hoverPrefetchInflight = 0;
     let started = false;
+    const specPrefetchedUrls = [];
+    let specRuleEl = null;
+
+    // MPA 兼容模式（检测到凛+等依赖整页刷新的同站脚本时）：
+    // 用浏览器原生 Speculation Rules prefetch（仅拉 HTML 到导航缓存、不提前执行 JS 避免误标已浏览/已读）
+    // 或回落到 <link rel="prefetch">，保留悬停提速且 100% 不干扰凛+按页初始化
+    function speculatePrefetch(urlStr) {
+        if (!urlStr || urlStr === route.url) return;
+        let urlObj = null;
+        try { urlObj = new URL(urlStr, window.location.href); } catch (_) { return; }
+        if (!isHoverPrefetchSafeUrl(urlObj)) return;
+        const cleanHref = urlObj.href.split('#')[0];
+        if (!cleanHref || specPrefetchedUrls.indexOf(cleanHref) !== -1) return;
+        specPrefetchedUrls.push(cleanHref);
+        if (specPrefetchedUrls.length > 6) specPrefetchedUrls.shift();
+
+        const supportsSpec = typeof HTMLScriptElement === 'function' &&
+            typeof HTMLScriptElement.supports === 'function' &&
+            HTMLScriptElement.supports('speculationrules');
+        const target = document.head || document.documentElement;
+        if (!target) return;
+        if (supportsSpec) {
+            if (specRuleEl && specRuleEl.parentNode) specRuleEl.remove();
+            const el = document.createElement('script');
+            el.type = 'speculationrules';
+            el.setAttribute('data-sp-speculation', '1');
+            el.textContent = JSON.stringify({
+                prefetch: [{ source: 'list', urls: specPrefetchedUrls.slice(), eagerness: 'immediate' }]
+            });
+            target.appendChild(el);
+            specRuleEl = el;
+            return;
+        }
+        const existingLinks = target.querySelectorAll ? target.querySelectorAll('link[data-sp-prefetch="1"]') : [];
+        if (existingLinks.length >= 6 && existingLinks[0] && existingLinks[0].parentNode) {
+            existingLinks[0].remove();
+        }
+        const link = document.createElement('link');
+        link.rel = 'prefetch';
+        link.as = 'document';
+        link.href = cleanHref;
+        link.setAttribute('data-sp-prefetch', '1');
+        target.appendChild(link);
+    }
 
     function isOwnedStyle(styleEl) {
         if (!styleEl) return false;
@@ -432,6 +477,11 @@ function createTurboEngine(options) {
 
             if (hasForumShell && !isSuccessMsg) {
                 cache.clear();
+                if (isMpaCompat()) {
+                    emitHook('onProgress', 100);
+                    window.location.href = respUrl;
+                    return;
+                }
                 emitHook('onProgress', 85);
                 await swapDocumentFromHtml(buyHtml, respUrl, true, 0);
                 return;
@@ -453,6 +503,11 @@ function createTurboEngine(options) {
 
             cache.clear();
             emitHook('onProgress', 70);
+            if (isMpaCompat()) {
+                emitHook('onProgress', 100);
+                window.location.replace(targetUrl);
+                return;
+            }
             const savedScrollY = window.scrollY || 0;
             const freshEntry = await cache.fetchPageHtml(targetUrl, undefined, true);
             emitHook('onProgress', 90);
@@ -699,6 +754,11 @@ function createTurboEngine(options) {
             if (!/^\/post\.php$/i.test(respUrlObj.pathname)) {
                 if (isTurboEligibleUrl(respUrlObj) && hasForumShell) {
                     cache.clear();
+                    if (isMpaCompat()) {
+                        emitHook('onProgress', 100);
+                        window.location.replace(respUrlObj.href);
+                        return;
+                    }
                     emitHook('onProgress', 90);
                     const usePush = shouldPushHistoryAfterPost(route, respUrlObj);
                     const keepScroll = (!usePush && route.name === 'read' && !respUrlObj.hash) ? savedScrollY : null;
@@ -750,6 +810,12 @@ function createTurboEngine(options) {
             emitHook('onProgress', 70);
             const targetUrlObj = new URL(info.targetUrl, window.location.href);
             const usePush = shouldPushHistoryAfterPost(route, targetUrlObj);
+            if (isMpaCompat()) {
+                emitHook('onProgress', 100);
+                if (usePush) window.location.href = targetUrlObj.href;
+                else window.location.replace(targetUrlObj.href);
+                return;
+            }
             const freshEntry = await cache.fetchPageHtml(targetUrlObj.href, controller ? controller.signal : undefined, true);
             if (activeNavController !== controller) {
                 unlockForm();
@@ -860,6 +926,11 @@ function createTurboEngine(options) {
             const hasForumShell = /id\s*=\s*["']?(?:wrapA|main)["']?/i.test(voteHtml);
             if (!/^\/job\.php$/i.test(respUrlObj.pathname) && isTurboEligibleUrl(respUrlObj) && hasForumShell) {
                 cache.clear();
+                if (isMpaCompat()) {
+                    emitHook('onProgress', 100);
+                    window.location.replace(respUrlObj.href);
+                    return;
+                }
                 emitHook('onProgress', 90);
                 try { window.history.replaceState({ spTurbo: true, scrollY: savedScrollY }, '', respUrlObj.href); } catch (_) { /* ignore */ }
                 await swapDocumentFromHtml(voteHtml, respUrlObj.href, false, savedScrollY);
@@ -878,6 +949,11 @@ function createTurboEngine(options) {
             cache.clear();
             emitHook('onProgress', 70);
             const targetUrl = info.targetUrl || route.url;
+            if (isMpaCompat()) {
+                emitHook('onProgress', 100);
+                window.location.replace(targetUrl);
+                return;
+            }
             const freshEntry = await cache.fetchPageHtml(targetUrl, controller ? controller.signal : undefined, true);
             if (activeNavController !== controller) { unlockVote(); return; }
             emitHook('onProgress', 90);
@@ -896,7 +972,12 @@ function createTurboEngine(options) {
 
     // isHover：悬停猜测，受并发上限约束；pointerdown 点击在即，不受限
     function prefetch(urlStr, isHover) {
-        if (!urlStr || urlStr === route.url || cache.has(urlStr) || cache.isInflight(urlStr)) return;
+        if (!urlStr || urlStr === route.url) return;
+        if (isMpaCompat()) {
+            speculatePrefetch(urlStr);
+            return;
+        }
+        if (cache.has(urlStr) || cache.isInflight(urlStr)) return;
         if (isHover && hoverPrefetchInflight >= HOVER_PREFETCH_MAX_INFLIGHT) return;
         if (isHover) hoverPrefetchInflight++;
         const pending = cache.fetchPageHtml(urlStr);
@@ -910,7 +991,7 @@ function createTurboEngine(options) {
     }
 
     function bindEvents() {
-        // 0. 捕获阶段拦截 buytopic 购买按钮 -> 原地无白闪解锁
+        // 0. 捕获阶段拦截 buytopic 购买按钮 -> 原地无白闪解锁（若凛+已接管免刷新购买则放行避免冲突）
         document.addEventListener('click', (e) => {
             if (!isEnabled() || e.defaultPrevented) return;
             if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -918,6 +999,9 @@ function createTurboEngine(options) {
                 ? e.target.closest('input[type="button"][onclick*="job.php"], button[onclick*="job.php"]')
                 : null;
             if (!btn) return;
+            if (btn.classList && (btn.classList.contains('rinsp-sell-enhanced') || btn.classList.contains('rinsp-sell-relay-button'))) return;
+            const quoteBox = btn.closest ? btn.closest('.quote') : null;
+            if (quoteBox && quoteBox.querySelector && quoteBox.querySelector('.rinsp-sell-relay-button')) return;
             const onclick = btn.getAttribute('onclick') || '';
             const m = onclick.match(/location(?:\.href)?\s*=\s*['"]([^'"]*job\.php\?[^'"]*action[-=]buy\w*[^'"]*)['"]/i);
             if (!m) return;
@@ -930,14 +1014,15 @@ function createTurboEngine(options) {
             buyTopic(buyUrlObj.href, btn);
         }, true);
 
-        // 1. 悬停 65ms 静默预取 & pointerdown 抢跑预取
+        // 1. 悬停 65ms 静默预取 & pointerdown 抢跑预取（MPA 兼容模式下自动转为原生 Speculation Rules prefetch）
         document.addEventListener('pointerenter', (e) => {
             if (!isEnabled()) return;
             const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
             const urlObj = getAnchorTurboUrl(anchor, route);
             if (!urlObj || !isHoverPrefetchSafeUrl(urlObj)) return;
             const href = urlObj.href;
-            if (href === route.url || cache.has(href) || cache.isInflight(href)) return;
+            if (href === route.url) return;
+            if (!isMpaCompat() && (cache.has(href) || cache.isInflight(href))) return;
             if (hoverHref === href && hoverTimer) return;
             clearTimeout(hoverTimer);
             hoverHref = href;
@@ -963,12 +1048,13 @@ function createTurboEngine(options) {
             const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
             const urlObj = getAnchorTurboUrl(anchor, route);
             if (!urlObj) return;
+            if (isMpaCompat() && !isHoverPrefetchSafeUrl(urlObj)) return;
             prefetch(urlObj.href, false);
         }, true);
 
-        // 2. 拦截同站链接点击 -> 零白闪无缝切页
+        // 2. 拦截同站链接点击 -> 零白闪无缝切页（MPA 兼容模式下交由浏览器原生导航 + 预取缓存，完整保留凛+按页初始化）
         document.addEventListener('click', (e) => {
-            if (!isEnabled() || e.defaultPrevented) return;
+            if (!isEnabled() || isMpaCompat() || e.defaultPrevented) return;
             if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
             const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
             const urlObj = getAnchorTurboUrl(anchor, route);
@@ -986,7 +1072,7 @@ function createTurboEngine(options) {
             const isQuickSubmitKey = (((e.ctrlKey || e.metaKey) && isEnter && !e.altKey && !e.shiftKey) || isAltS);
             if (isQuickSubmitKey) {
                 const postForm = getQuickPostForm(e.target);
-                if (postForm) {
+                if (postForm && !(postForm.classList && postForm.classList.contains('rinsp-reply-refresh-free'))) {
                     e.preventDefault();
                     if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
                     else if (typeof e.stopPropagation === 'function') e.stopPropagation();
@@ -1004,6 +1090,7 @@ function createTurboEngine(options) {
                     return;
                 }
             }
+            if (isMpaCompat()) return;
             if (!isEnter || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
             const urlObj = getPageJumpTurboUrl(e.target);
             if (!urlObj) return;
@@ -1014,7 +1101,7 @@ function createTurboEngine(options) {
             navigate(urlObj.href, { pushHistory: true, restoreScrollY: null });
         }, true);
 
-        // 3. 表单提交清空预取缓存；search.php 与 post.php（发帖/回复/编辑）走 Turbo 无闪提交
+        // 3. 表单提交清空预取缓存；search.php 与 post.php（发帖/回复/编辑）及 vote 走 Turbo 提交（避让凛+已接管的免刷新表单）
         document.addEventListener('submit', (e) => {
             cache.clear();
             if (!isEnabled() || e.defaultPrevented || typeof fetch !== 'function') return;
@@ -1027,11 +1114,13 @@ function createTurboEngine(options) {
             try { actionUrlObj = normalizeSameSiteHost(new URL(rawAction, window.location.href)); } catch (_) { return; }
             if (actionUrlObj.origin !== window.location.origin) return;
             if (/^\/search\.php$/i.test(actionUrlObj.pathname)) {
+                if (isMpaCompat()) return;
                 e.preventDefault();
                 submitSearchForm(form, actionUrlObj, e.submitter || null);
                 return;
             }
             if (isPostFormEligible(form, actionUrlObj, e.submitter || null)) {
+                if (form.classList && form.classList.contains('rinsp-reply-refresh-free')) return;
                 e.preventDefault();
                 submitPostForm(form, actionUrlObj, e.submitter || null);
                 return;
@@ -1042,9 +1131,9 @@ function createTurboEngine(options) {
             }
         }, false);
 
-        // 4. 浏览器前进 / 后退无缝还原
+        // 4. 浏览器前进 / 后退无缝还原（MPA 兼容模式走浏览器原生历史栈）
         window.addEventListener('popstate', (e) => {
-            if (!isEnabled()) return;
+            if (!isEnabled() || isMpaCompat()) return;
             const targetUrl = window.location.href;
             let urlObj = null;
             try { urlObj = new URL(targetUrl); } catch (_) { return; }
@@ -1082,6 +1171,7 @@ function createTurboEngine(options) {
         start,
         navigate,
         prefetch,
+        isMpaCompat,
         clearCache: () => cache.clear(),
         getRoute: () => route
     };

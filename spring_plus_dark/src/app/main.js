@@ -103,6 +103,7 @@ const appActions = {
 };
 
 const noticeComp = createTurboNoticeComponent();
+const wordCountComp = createWordCountComponent({ onNotice: (payload) => noticeComp.onNotice(payload) });
 boardAnnComp = createBoardAnnouncementComponent({
     store: appStore,
     onCollapseChange: () => darkTheme.applyCollapseRootState(appStore.getRoute())
@@ -113,6 +114,15 @@ pinnedComp = createPinnedThreadsComponent({
 });
 settingsComp = createSettingsModalComponent({ store: appStore, actions: appActions });
 menuComp = createMenuShortcutsComponent({ store: appStore, actions: appActions });
+const rinspCompatComp = createRinspCompatComponent({
+    store: appStore,
+    theme: darkTheme,
+    onNotice: (payload) => noticeComp.onNotice(payload),
+    onDetected: () => {
+        if (pinnedComp && typeof pinnedComp.recheck === 'function') pinnedComp.recheck();
+        if (wordCountComp && typeof wordCountComp.recheck === 'function') wordCountComp.recheck();
+    }
+});
 
 uiManager = createUiManager({
     turbo,
@@ -125,8 +135,9 @@ uiManager = createUiManager({
         pinnedComp,
         createModeratorColumnsComponent({ store: appStore }),
         createPageEnhancersComponent(),
-        createWordCountComponent({ onNotice: (payload) => noticeComp.onNotice(payload) }),
+        wordCountComp,
         createBrokenImagesComponent({ store: appStore }),
+        rinspCompatComp,
         createLateBootHintComponent({ store: appStore }),
         createFabComponent({ store: appStore, actions: appActions }),
         settingsComp,

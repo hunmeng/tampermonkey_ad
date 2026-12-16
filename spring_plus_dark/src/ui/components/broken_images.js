@@ -27,6 +27,9 @@ function createBrokenImagesComponent(options) {
     function handleBrokenImage(img) {
         if (!img || img.nodeType !== 1 || img.tagName !== 'IMG') return;
         if (img.getAttribute('data-sp-img-fallback')) return;
+        // 兼容凛+延迟加载与安全模式占位图，避免把 defer 占位 GIF 误判为破损图
+        if (img.hasAttribute('data-rinsp-defer-src') || (img.classList && img.classList.contains('rinsp-img-loading'))) return;
+        if (document.documentElement && document.documentElement.classList && document.documentElement.classList.contains('rinsp-safe-mode')) return;
         const rawSrc = img.getAttribute('src') || img.src || '';
         if (!rawSrc || /^data:|^blob:/i.test(rawSrc)) return;
 

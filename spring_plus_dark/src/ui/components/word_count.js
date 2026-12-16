@@ -234,20 +234,27 @@ function createWordCountComponent(options) {
         }
 
         if (activeTitleBadge && activeTitleBadge.isConnected && st.title) {
-            const t = st.title;
-            let badgeText = '';
-            if (t.maxChars > 0) {
-                badgeText = (t.maxBytes > 0 && t.bytes > t.maxBytes)
-                    ? `${t.bytes}/${t.maxBytes}B 超限`
-                    : `${t.chars}/${t.maxChars} 字`;
-            } else if (t.maxBytes > 0) {
-                badgeText = `${t.bytes}/${t.maxBytes}B`;
+            const rinspHint = activeTitleBadge.parentNode && activeTitleBadge.parentNode.querySelector &&
+                activeTitleBadge.parentNode.querySelector('.rinsp-input-max-hint');
+            if (rinspHint) {
+                activeTitleBadge.style.display = 'none';
+            } else {
+                if (activeTitleBadge.style && activeTitleBadge.style.display === 'none') activeTitleBadge.style.display = '';
+                const t = st.title;
+                let badgeText = '';
+                if (t.maxChars > 0) {
+                    badgeText = (t.maxBytes > 0 && t.bytes > t.maxBytes)
+                        ? `${t.bytes}/${t.maxBytes}B 超限`
+                        : `${t.chars}/${t.maxChars} 字`;
+                } else if (t.maxBytes > 0) {
+                    badgeText = `${t.bytes}/${t.maxBytes}B`;
+                }
+                activeTitleBadge.textContent = badgeText;
+                activeTitleBadge.setAttribute('title', `标题：${t.chars} 字 / ${t.bytes} 字节${t.maxBytes ? `（上限 ${t.maxChars ? `${t.maxChars} 字 / ` : ''}${t.maxBytes} 字节）` : ''}`);
+                const tState = t.over ? 'error' : (t.near ? 'warn' : '');
+                if (tState) activeTitleBadge.setAttribute('data-sp-count-state', tState);
+                else activeTitleBadge.removeAttribute('data-sp-count-state');
             }
-            activeTitleBadge.textContent = badgeText;
-            activeTitleBadge.setAttribute('title', `标题：${t.chars} 字 / ${t.bytes} 字节${t.maxBytes ? `（上限 ${t.maxChars ? `${t.maxChars} 字 / ` : ''}${t.maxBytes} 字节）` : ''}`);
-            const tState = t.over ? 'error' : (t.near ? 'warn' : '');
-            if (tState) activeTitleBadge.setAttribute('data-sp-count-state', tState);
-            else activeTitleBadge.removeAttribute('data-sp-count-state');
         }
     }
 
@@ -470,6 +477,7 @@ function createWordCountComponent(options) {
                 updateUI();
             }
         },
+        recheck: updateUI,
         unmount
     };
 }

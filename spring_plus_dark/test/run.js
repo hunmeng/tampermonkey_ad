@@ -18,11 +18,14 @@ function runStaticAudit() {
     assert.ok(source.includes('// @early-start'), 'declares @early-start for ScriptCat v1.1.0+');
     assert.ok(source.includes('// @sandbox      DOM'), 'declares @sandbox DOM for faster isolated-world document-start injection');
     assert.ok(source.includes('// [module] core/router.js'), 'built bundle contains core/router.js');
+    assert.ok(source.includes('// [module] core/compat.js'), 'built bundle contains core/compat.js');
     assert.ok(source.includes('// [module] turbo/engine.js'), 'built bundle contains turbo/engine.js');
     assert.ok(source.includes('// [module] ui/manager.js'), 'built bundle contains ui/manager.js');
+    assert.ok(source.includes('// [module] ui/themes/dark/styles/rinsp_compat.js'), 'built bundle contains rinsp_compat.js styles');
     assert.ok(source.includes('// [module] ui/themes/dark/theme.js'), 'built bundle contains ui/themes/dark/theme.js');
     assert.ok(source.includes('// [module] ui/components/turbo_notice.js'), 'built bundle contains turbo_notice.js');
     assert.ok(source.includes('// [module] ui/components/word_count.js'), 'built bundle contains word_count.js');
+    assert.ok(source.includes('// [module] ui/components/rinsp_compat.js'), 'built bundle contains rinsp_compat.js component');
     assert.ok(source.includes('// [module] ui/components/late_boot_hint.js'), 'built bundle contains late_boot_hint.js');
     assert.ok(source.includes('// [module] ui/components/settings_modal.js'), 'built bundle contains settings_modal.js');
     assert.ok(source.includes('// [module] app/main.js'), 'built bundle contains app/main.js');
@@ -35,7 +38,7 @@ function runStaticAudit() {
     assert.ok(!codeOnly.includes(':has('), 'must have ZERO streaming :has() invalidators');
     assert.ok(source.includes('.input:not([data-sp-title-wrap="1"])'), 'components.js .input rule must not re-border post.php title wrapper');
     assert.ok(source.includes('input:where(:not([type="checkbox"])'), 'components.js input base rule uses :where() so :focus and title input win specificity');
-    assert.ok(source.length < 375000, `built bundle should stay lean (<375KB), got ${source.length} chars`);
+    assert.ok(source.length < 400000, `built bundle should stay lean (<400KB), got ${source.length} chars`);
     console.log(`[PASS] Suite 1: Static performance & modular build audit (${(source.length / 1024).toFixed(1)} KB)`);
 }
 
@@ -283,6 +286,8 @@ function runPerfAndModColumnTests() {
     assert.ok(css.includes('#breadcrumbs{display:flex!important;align-items:center!important;flex-wrap:nowrap!important;width:100%!important;height:36px!important') && css.includes('#breadcrumbs>span.crumbs-item:first-child{margin-right:8px!important}') && css.includes('#breadcrumbs img[src*="home"]{display:block!important;margin:0!important') && css.includes('#breadcrumbs .abtn{display:inline-flex!important;align-items:center!important'), '#breadcrumbs centers home icon (strips inline margin-top:6px), adds 8px gap, and uses 36px flex alignment');
     assert.ok(css.includes('#fav-fid{display:flex!important;align-items:center!important') && css.includes('div.h2{display:flex!important;align-items:center!important') && css.includes('.tiptop{display:flex!important;align-items:center!important') && css.includes('.tipad .readbot{order:1!important'), '#infobox hot-boards, read.php div.h2, .tiptop and .tipad/.readbot use flex vertical centering and pill spacing');
     assert.ok(css.includes('.tt2[data-sp-poll="1"]') && css.includes('.sp-poll-meter') && css.includes('.sp-poll-opt input:checked+.sp-poll-opt-text'), 'poll card CSS enhances .tt2 poll list with modern bars and checked highlight');
+    assert.ok(css.includes('@view-transition{navigation:auto}') && css.includes('html[data-sp-dark="1"][data-sp-rinsp="1"]') && css.includes('--rinsp-active-toggler-bg-color:var(--sp-bg-elevated)') && css.includes('html[data-sp-dark="1"][data-sp-rinsp="1"][data-sp-page="fluid"][data-sp-width="wide"] .rinsp-notification-container{left:max(8px,calc(50vw - 675px))!important}') && !css.includes('html[data-sp-rinsp="1"][data-sp-page="fluid"]') && /@media only screen and \(max-width:1140px\)\{\s*html\[data-sp-rinsp="1"\] #sp-dark-fab\{bottom:98px!important\}/.test(css), 'Rin+ dark variable mapping, dark-only wide-screen sidebar offsets, viewport-gated FAB offset & @view-transition present');
+    assert.ok(css.includes('.rinsp-quick-action-overlay{background:transparent!important;border:0!important;box-shadow:none!important') && css.includes('.rinsp-quick-action-overlay:focus{background:var(--sp-bg-surface)!important') && css.includes('.rinsp-quick-action-overlay:focus>label{filter:none!important') && css.includes('.rinsp-userframe-userinfo{background:linear-gradient(to bottom,transparent 0%,var(--sp-bg-alt) 85%)!important'), 'Rin+ quick-action overlay stays transparent until focused and userinfo strips light gradient');
 
     console.log(`[PASS] Suite 2: 3,000+ node benchmark (${elapsed.toFixed(2)}ms) & empty mod column collapse`);
 }
@@ -2590,8 +2595,13 @@ function runLateBootHintTests() {
             navType = 'reload',
             lateBody = true,
             lateSheets = 0,
+            customSheets = null,
             mode = null,
-            gmReturnsPromise = false
+            gmReturnsPromise = false,
+            bootNow = 5,
+            firstPaint = null,
+            withPaintApi = false,
+            visibilityState = 'visible'
         } = opts;
 
         if (mode) {
@@ -2666,13 +2676,33 @@ function runLateBootHintTests() {
         html.appendChild(head);
         if (lateBody) html.appendChild(body);
 
+        const buildSheets = () => {
+            if (Array.isArray(customSheets)) {
+                return customSheets.map((spec) => {
+                    const el = new MockEl(spec.tag || 'style');
+                    if (spec.id) el.id = spec.id;
+                    if (spec.className) el.className = spec.className;
+                    if (spec.textContent) el.textContent = spec.textContent;
+                    if (spec.parent === 'html') html.appendChild(el);
+                    else if (spec.parent === 'head') head.appendChild(el);
+                    return { ownerNode: el, href: spec.href || null, cssRules: [] };
+                });
+            }
+            return Array.from({ length: lateSheets }, () => {
+                const el = new MockEl('style');
+                head.appendChild(el);
+                return { ownerNode: el, href: null, cssRules: [] };
+            });
+        };
+
         const docListeners = {};
         const doc = {
             readyState: 'loading',
+            visibilityState,
             documentElement: html,
             head,
             body: lateBody ? body : null,
-            styleSheets: Array.from({ length: lateSheets }, () => ({ ownerNode: new MockEl('style'), cssRules: [] })),
+            styleSheets: buildSheets(),
             createElement: (t) => new MockEl(t),
             getElementById: (id) => html.querySelector('#' + id),
             querySelector: (sel) => html.querySelector(sel),
@@ -2680,11 +2710,16 @@ function runLateBootHintTests() {
             addEventListener: (t, fn) => { if (!docListeners[t]) docListeners[t] = []; docListeners[t].push(fn); }
         };
 
+        const winListeners = {};
         const sandbox = {
             console, setTimeout, clearTimeout, URL, Promise,
             performance: {
-                now: () => 5,
-                getEntriesByType: (t) => (t === 'navigation' ? [{ type: navType }] : [])
+                now: () => bootNow,
+                getEntriesByType: (t) => {
+                    if (t === 'navigation') return [{ type: navType }];
+                    if (t === 'paint' && firstPaint !== null) return [{ name: 'first-paint', startTime: firstPaint }];
+                    return [];
+                }
             },
             document: doc,
             window: {
@@ -2694,7 +2729,12 @@ function runLateBootHintTests() {
                     setItem: (k, v) => localStore.set(k, String(v))
                 },
                 matchMedia: () => ({ matches: true, addEventListener: () => {} }),
-                addEventListener: () => {}
+                addEventListener: (t, fn) => { if (!winListeners[t]) winListeners[t] = []; winListeners[t].push(fn); },
+                removeEventListener: (t, fn) => {
+                    if (!winListeners[t]) return;
+                    const idx = winListeners[t].indexOf(fn);
+                    if (idx >= 0) winListeners[t].splice(idx, 1);
+                }
             },
             GM_getValue: (k, d) => {
                 if (gmReturnsPromise) return Promise.resolve(d);
@@ -2704,6 +2744,7 @@ function runLateBootHintTests() {
             GM_registerMenuCommand: () => 1,
             GM_unregisterMenuCommand: () => {}
         };
+        if (withPaintApi) sandbox.PerformancePaintTiming = function PerformancePaintTiming() {};
 
         vm.createContext(sandbox);
         vm.runInContext(source, sandbox, { filename: builtScriptPath });
@@ -2776,7 +2817,326 @@ function runLateBootHintTests() {
     r = simulateLoad({ navType: 'reload', lateBody: false, lateSheets: 0, gmReturnsPromise: true });
     assert.strictEqual(r.html.getAttribute('data-sp-preset'), 'oled', 'thenable GM_getValue safely falls back to localStorage');
 
-    console.log('[PASS] Suite 8: Late-boot self-detection tip (3x streak, nav-type filter, auto-reset, dismiss & @early-start fallback)');
+    // 9. Peer userscript/extension styles (e.g. Rin+ customCss + darkThemeCss at document-start) MUST NOT false-trigger late-boot!
+    gmStore.set('sp_dark_late_boot_v1', { streak: 2, dismissed: false });
+    const peerEarlySheets = [
+        { tag: 'style', parent: 'html', textContent: ':root{--rinsp-active-toggler-bg-color:#eee}.rinsp-quick-action{margin:0}' },
+        { tag: 'style', parent: 'head', textContent: 'html.rinsp-dark-mode body{color:#ccc}' },
+        { tag: 'style', parent: 'html', textContent: '/* generic early userscript style on <html> */' },
+        { tag: 'link', parent: 'head', href: 'chrome-extension://abcdef/override.css' }
+    ];
+    for (let i = 0; i < 4; i++) {
+        r = simulateLoad({ navType: 'navigate', lateBody: false, customSheets: peerEarlySheets });
+        assert.strictEqual(gmStore.get('sp_dark_late_boot_v1').streak, 0, 'peer document-start stylesheets reset late-boot streak to 0');
+        assert.strictEqual(r.doc.getElementById('sp-dark-late-hint'), null, 'peer document-start stylesheets never trigger late-boot hint');
+    }
+
+    // 10. Paint Timing verification: even if body/siteSheets exist (e.g. prefetched MPA), bootAt < first-paint means ZERO white flash!
+    gmStore.set('sp_dark_late_boot_v1', { streak: 2, dismissed: false });
+    r = simulateLoad({ navType: 'navigate', lateBody: true, lateSheets: 2, withPaintApi: true, bootNow: 12, firstPaint: 45 });
+    assert.strictEqual(gmStore.get('sp_dark_late_boot_v1').streak, 0, 'bootAt < first-paint proves zero white flash and resets streak');
+    assert.strictEqual(r.doc.getElementById('sp-dark-late-hint'), null, 'bootAt < first-paint shows no hint');
+
+    // Hidden background tab MUST NOT increment late-boot streak
+    r = simulateLoad({ navType: 'navigate', lateBody: true, lateSheets: 2, withPaintApi: true, bootNow: 120, firstPaint: 45, visibilityState: 'hidden' });
+    assert.strictEqual(gmStore.get('sp_dark_late_boot_v1').streak, 0, 'hidden background tab does not increment late-boot streak');
+
+    // Confirmed white flash (bootAt >= first-paint) 3 times in a row DOES trigger the hint
+    simulateLoad({ navType: 'navigate', lateBody: true, withPaintApi: true, bootNow: 120, firstPaint: 45 });
+    simulateLoad({ navType: 'reload', lateBody: true, withPaintApi: true, bootNow: 130, firstPaint: 50 });
+    r = simulateLoad({ navType: 'reload', lateBody: true, withPaintApi: true, bootNow: 140, firstPaint: 55 });
+    assert.ok(r.doc.getElementById('sp-dark-late-hint'), 'confirmed bootAt >= first-paint white flash (3x) triggers hint');
+
+    console.log('[PASS] Suite 8: Late-boot self-detection tip (3x streak, peer-style filter, first-paint check, nav-type filter, auto-reset, dismiss & @early-start fallback)');
+}
+
+// ============================================================
+// Suite 9: Rin+ (demo.js) Coexistence, Dual-Mode Turbo MPA Prefetch & Conflict Avoidance
+// ============================================================
+async function runRinspCompatTests() {
+    class MockStyle {
+        constructor() { this._props = {}; this.display = ''; }
+        setProperty(k, v) { this._props[k] = v; }
+        getPropertyValue(k) { return this._props[k] || ''; }
+        removeProperty(k) { delete this._props[k]; }
+    }
+    class MockEl {
+        constructor(tag, opts = {}) {
+            this.nodeType = 1;
+            this.tagName = tag.toUpperCase();
+            this.id = opts.id || '';
+            this.className = opts.className || '';
+            this._attrs = Object.assign({}, opts.attrs || {});
+            if (this.id) this._attrs.id = this.id;
+            this.dataset = Object.assign({}, opts.dataset || {});
+            this.style = new MockStyle();
+            this.childNodes = [];
+            this.parentNode = null;
+            this._text = opts.textContent || '';
+            this._innerHTML = '';
+            this.src = this._attrs.src || '';
+            this.href = this._attrs.href || '';
+            this.value = this._attrs.value || '';
+            this.name = this._attrs.name || '';
+            this.type = this._attrs.type || '';
+            this.complete = Boolean(opts.complete);
+            this.naturalWidth = typeof opts.naturalWidth === 'number' ? opts.naturalWidth : 100;
+            this._listeners = {};
+            this.classList = {
+                contains: (c) => this.className.split(/\s+/).filter(Boolean).includes(c),
+                add: (c) => { if (!this.classList.contains(c)) this.className = (this.className + ' ' + c).trim(); },
+                remove: (c) => { this.className = this.className.split(/\s+/).filter((x) => x && x !== c).join(' '); }
+            };
+        }
+        get isConnected() { let c = this; while (c) { if (c === htmlEl) return true; c = c.parentNode; } return false; }
+        get firstChild() { return this.childNodes[0] || null; }
+        get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
+        get nextSibling() {
+            if (!this.parentNode) return null;
+            const i = this.parentNode.childNodes.indexOf(this);
+            return (i >= 0 && i + 1 < this.parentNode.childNodes.length) ? this.parentNode.childNodes[i + 1] : null;
+        }
+        get textContent() { return this._text || this.childNodes.map((c) => c.textContent).join(''); }
+        set textContent(v) { this._text = String(v); }
+        get innerHTML() { return this._innerHTML; }
+        set innerHTML(v) { this._innerHTML = String(v); if (v === '') this.childNodes = []; }
+        setAttribute(k, v) { this._attrs[k] = String(v); if (k === 'id') this.id = String(v); }
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null; }
+        hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k); }
+        removeAttribute(k) { delete this._attrs[k]; if (k === 'style') this.style = new MockStyle(); }
+        appendChild(c) {
+            if (c.parentNode) { const i = c.parentNode.childNodes.indexOf(c); if (i >= 0) c.parentNode.childNodes.splice(i, 1); }
+            c.parentNode = this; this.childNodes.push(c); return c;
+        }
+        insertBefore(c, ref) {
+            if (c.parentNode) { const i = c.parentNode.childNodes.indexOf(c); if (i >= 0) c.parentNode.childNodes.splice(i, 1); }
+            c.parentNode = this;
+            const i = this.childNodes.indexOf(ref);
+            if (i >= 0) this.childNodes.splice(i, 0, c); else this.childNodes.push(c);
+            return c;
+        }
+        remove() { if (this.parentNode) { const i = this.parentNode.childNodes.indexOf(this); if (i >= 0) this.parentNode.childNodes.splice(i, 1); this.parentNode = null; } }
+        addEventListener(t, fn) { if (!this._listeners[t]) this._listeners[t] = []; this._listeners[t].push(fn); }
+        removeEventListener() {}
+        matches(sel) {
+            return sel.split(',').map((s) => s.trim()).some((p) => {
+                if (p === 'a[href]') return this.tagName === 'A' && this.hasAttribute('href');
+                if (p === 'input[type="button"][onclick*="job.php"]') return this.tagName === 'INPUT' && this.type === 'button' && (this.getAttribute('onclick') || '').includes('job.php');
+                if (p === 'button[onclick*="job.php"]') return this.tagName === 'BUTTON' && (this.getAttribute('onclick') || '').includes('job.php');
+                if (p === 'textarea[name="atc_content"]') return this.tagName === 'TEXTAREA' && this.name === 'atc_content';
+                if (p === 'input[name="atc_title"]') return this.tagName === 'INPUT' && this.name === 'atc_title';
+                if (p === 'input[type="submit"][name="Submit"]') return this.tagName === 'INPUT' && this.type === 'submit' && this.name === 'Submit';
+                if (p === 'input[type="submit"]') return this.tagName === 'INPUT' && this.type === 'submit';
+                if (p === 'button[type="submit"]') return this.tagName === 'BUTTON' && this.type === 'submit';
+                if (p === 'input[name^="voteid"]') return this.tagName === 'INPUT' && this.name.startsWith('voteid');
+                if (p === 'link[data-sp-prefetch="1"]') return this.tagName === 'LINK' && this.getAttribute('data-sp-prefetch') === '1';
+                if (p === 'script[data-sp-speculation="1"]') return this.tagName === 'SCRIPT' && this.getAttribute('data-sp-speculation') === '1';
+                if (p === '[data-sp-pinned="1"]') return this.getAttribute('data-sp-pinned') === '1';
+                if (p === '[data-sp-normal-sep="1"]') return this.getAttribute('data-sp-normal-sep') === '1';
+                if (p.startsWith('#')) return this.id === p.slice(1);
+                if (p.startsWith('.')) return this.classList.contains(p.slice(1));
+                return p.toUpperCase() === this.tagName;
+            });
+        }
+        closest(sel) { let c = this; while (c) { if (c.matches(sel)) return c; c = c.parentNode; } return null; }
+        querySelector(sel) { const a = this.querySelectorAll(sel); return a.length ? a[0] : null; }
+        querySelectorAll(sel) {
+            const out = [];
+            const walk = (n) => { for (const c of n.childNodes) { if (c.nodeType === 1) { if (sel === '*' || c.matches(sel)) out.push(c); walk(c); } } };
+            walk(this);
+            return out;
+        }
+    }
+
+    const htmlEl = new MockEl('html', { className: 'rinsp-dark-mode', dataset: { rinspInstalled: '3' } });
+    const headEl = new MockEl('head');
+    const bodyEl = new MockEl('body');
+    htmlEl.appendChild(headEl);
+    htmlEl.appendChild(bodyEl);
+
+    // Rin+ injects unmarked <style> elements for customCss & darkThemeCss
+    const rinspStyle = new MockEl('style', { textContent: ':root{--rinsp-text-color-orange:#dd8800}.rinsp-quick-action{background:#fff}' });
+    const siteStyle = new MockEl('style', { textContent: '.site-card{background-color:#ffffff;color:#111111}' });
+    headEl.appendChild(rinspStyle);
+    headEl.appendChild(siteStyle);
+
+    // Links, Rin+ deferred image, Rin+ reply-refresh-free form, Rin+ sell relay button, Rin+ title hint & Rin+ announcement toggler
+    const linkRead = new MockEl('a', { attrs: { href: 'read.php?tid-100.html' }, textContent: '帖子100' });
+    const linkMsg = new MockEl('a', { attrs: { href: 'message.php?action-read-mid-1.html' }, textContent: '短消息' });
+    const deferImg = new MockEl('img', { attrs: { src: 'https://img.example.com/a.jpg', 'data-rinsp-defer-src': 'https://img.example.com/a.jpg' }, complete: true, naturalWidth: 0 });
+    const rinspReplyForm = new MockEl('form', { className: 'rinsp-reply-refresh-free', attrs: { name: 'FORM', action: 'post.php?', method: 'post' } });
+    const rinspTitleWrap = new MockEl('div', { attrs: { 'data-sp-title-wrap': '1' } });
+    const rinspTitleInput = new MockEl('input', { attrs: { name: 'atc_title', value: '测试标题' } });
+    const rinspTitleHint = new MockEl('span', { className: 'rinsp-input-max-hint', textContent: '12/300' });
+    rinspTitleWrap.appendChild(rinspTitleInput);
+    rinspTitleWrap.appendChild(rinspTitleHint);
+    const rinspTa = new MockEl('textarea', { attrs: { name: 'atc_content', onkeydown: 'quickpost(event)' } });
+    const rinspSubmit = new MockEl('input', { attrs: { type: 'submit', name: 'Submit', value: '提 交' } });
+    rinspReplyForm.appendChild(rinspTitleWrap);
+    rinspReplyForm.appendChild(rinspTa);
+    rinspReplyForm.appendChild(rinspSubmit);
+
+    const quoteBox = new MockEl('div', { className: 'quote jumbotron rinsp-sell-5' });
+    const rinspRelayBuy = new MockEl('input', { className: 'btn rinsp-sell-relay-button', attrs: { type: 'button', value: '愿意购买, 售价 5 SP' } });
+    const origBuyBtn = new MockEl('input', { className: 'btn rinsp-sell-enhanced', attrs: { type: 'button', value: '愿意购买', onclick: "location.href='job.php?action=buytopic&tid=100'" } });
+    quoteBox.appendChild(rinspRelayBuy);
+    quoteBox.appendChild(origBuyBtn);
+
+    const ajaxTable = new MockEl('table', { id: 'ajaxtable' });
+    const annTr = new MockEl('tr', { className: 'tr3 rinsp-top-announcement-row' });
+    annTr.appendChild(new MockEl('a', { className: 'rinsp-announcement-toggler' }));
+    ajaxTable.appendChild(annTr);
+
+    const voteForm = new MockEl('form', { attrs: { action: 'job.php?action=vote', method: 'post', name: 'vote' } });
+    const voteRadio = new MockEl('input', { attrs: { type: 'radio', name: 'voteid[]', value: '0' } });
+    voteRadio.checked = true;
+    const voteBtn = new MockEl('input', { attrs: { type: 'submit', value: '提 交' } });
+    voteForm.appendChild(voteRadio);
+    voteForm.appendChild(voteBtn);
+
+    [linkRead, linkMsg, deferImg, rinspReplyForm, quoteBox, ajaxTable, voteForm].forEach((n) => bodyEl.appendChild(n));
+
+    const docListeners = {};
+    const docCaptureListeners = {};
+    const winListeners = {};
+    const fetchLog = [];
+    const replacedUrls = [];
+    const sessionMap = new Map();
+
+    const locObj = {
+        origin: 'https://www.spring-plus.net',
+        href: 'https://www.spring-plus.net/thread.php?fid-9.html',
+        pathname: '/thread.php',
+        search: '?fid-9.html',
+        replace: (u) => replacedUrls.push(u)
+    };
+    const doc = {
+        readyState: 'loading',
+        title: '茶馆 - 南+',
+        documentElement: htmlEl,
+        head: headEl,
+        body: bodyEl,
+        styleSheets: [
+            { ownerNode: rinspStyle, cssRules: [{ type: 1, selectorText: '.rinsp-quick-action', style: { backgroundColor: '#ffffff' } }] },
+            { ownerNode: siteStyle, cssRules: [{ type: 1, selectorText: '.site-card', style: { backgroundColor: '#ffffff', color: '#111111' } }] }
+        ],
+        createElement: (t) => new MockEl(t),
+        createDocumentFragment: () => new MockEl('#FRAGMENT'),
+        adoptNode: (n) => n,
+        getElementById: (id) => htmlEl.querySelector('#' + id),
+        querySelector: (sel) => htmlEl.querySelector(sel),
+        querySelectorAll: (sel) => htmlEl.querySelectorAll(sel),
+        addEventListener: (t, fn, opts) => {
+            if (!docListeners[t]) docListeners[t] = [];
+            docListeners[t].push(fn);
+            if (opts === true || (opts && opts.capture === true)) {
+                if (!docCaptureListeners[t]) docCaptureListeners[t] = [];
+                docCaptureListeners[t].push(fn);
+            }
+        }
+    };
+    const win = {
+        location: locObj,
+        scrollY: 0,
+        scrollTo: () => {},
+        history: { replaceState: () => {}, pushState: () => {} },
+        localStorage: { getItem: () => null, setItem: () => {} },
+        matchMedia: () => ({ matches: true, addEventListener: () => {} }),
+        addEventListener: (t, fn) => { if (!winListeners[t]) winListeners[t] = []; winListeners[t].push(fn); }
+    };
+    const MockHTMLScriptElement = function () {};
+    MockHTMLScriptElement.supports = (type) => type === 'speculationrules';
+
+    const sandbox = {
+        console, setTimeout, clearTimeout, URL, URLSearchParams, TextDecoder, TextEncoder, AbortController,
+        HTMLScriptElement: MockHTMLScriptElement,
+        sessionStorage: { getItem: (k) => (sessionMap.has(k) ? sessionMap.get(k) : null), setItem: (k, v) => sessionMap.set(k, String(v)) },
+        fetch: async (urlStr, opts) => {
+            fetchLog.push(`${(opts && opts.method) || 'GET'}:${urlStr}`);
+            const html = '<html><head><meta http-equiv="refresh" content="2;url=read.php?tid=100"></head><body><center>投票成功</center></body></html>';
+            const buf = Buffer.from(html, 'utf8');
+            return { ok: true, status: 200, url: urlStr, headers: { get: () => 'text/html; charset=utf-8' }, arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+        },
+        document: doc,
+        window: win,
+        GM_getValue: (_k, d) => d,
+        GM_setValue: () => {},
+        GM_registerMenuCommand: () => 1,
+        GM_unregisterMenuCommand: () => {}
+    };
+
+    vm.createContext(sandbox);
+    vm.runInContext(source, sandbox, { filename: builtScriptPath });
+    doc.readyState = 'interactive';
+    (docListeners.DOMContentLoaded || []).forEach((fn) => fn());
+
+    // 1. Root detection, Rin+ stylesheet protection & CSSOM skip
+    assert.strictEqual(htmlEl.getAttribute('data-sp-rinsp'), '1', 'Rin+ presence sets data-sp-rinsp="1"');
+    assert.strictEqual(rinspStyle.getAttribute('data-sp-site-style'), null, 'Rin+ <style> is NOT tagged as site style (protected from cleanup)');
+    assert.strictEqual(siteStyle.getAttribute('data-sp-site-style'), '1', 'regular site <style> is tagged normally');
+    const autoCss = doc.getElementById('sp-dark-auto-css');
+    assert.ok(autoCss && autoCss.textContent.includes('.site-card') && !autoCss.textContent.includes('.rinsp-quick-action'), 'css_compiler skips Rin+ stylesheets while compiling regular site sheets');
+
+    // 2. Simulate Rin+ clearing html[style] at complete -> window.load restores background-color & color-scheme
+    htmlEl.removeAttribute('style');
+    assert.strictEqual(htmlEl.style.getPropertyValue('background-color'), '');
+    (winListeners.load || []).forEach((fn) => fn());
+    assert.ok(htmlEl.style.getPropertyValue('background-color'), 'window.load restores html root background-color after Rin+ removeAttribute("style")');
+    assert.strictEqual(htmlEl.style.getPropertyValue('color-scheme'), 'dark', 'window.load restores color-scheme:dark');
+
+    // 3. Dual-dark-mode one-time notice
+    const dualNotice = doc.getElementById('sp-turbo-notice');
+    assert.ok(dualNotice && dualNotice.textContent.includes('凛+'), 'shows friendly notice when both dark modes are enabled');
+    assert.strictEqual(sessionMap.get('sp_dark_rinsp_dual_warned'), '1', 'dual-dark notice recorded in sessionStorage (once per session)');
+
+    // 4. MPA Dual-Mode Turbo: hover uses Speculation Rules prefetch (0 JS fetch), skips message.php, normal click stays native MPA!
+    (docListeners.pointerenter || []).forEach((fn) => fn({ target: linkRead }));
+    await new Promise((r) => setTimeout(r, 85));
+    assert.strictEqual(fetchLog.length, 0, 'MPA compat hover uses Speculation Rules instead of JS fetch');
+    const specScript = headEl.querySelector('script[data-sp-speculation="1"]');
+    assert.ok(specScript && specScript.type === 'speculationrules' && specScript.textContent.includes('read.php?tid-100.html'), 'injects Speculation Rules prefetch for hovered thread');
+
+    (docListeners.pointerenter || []).forEach((fn) => fn({ target: linkMsg }));
+    await new Promise((r) => setTimeout(r, 85));
+    assert.ok(!headEl.querySelector('script[data-sp-speculation="1"]').textContent.includes('message.php'), 'MPA prefetch still skips message.php (prevents premature mark-as-read)');
+
+    let linkClickPrevented = false;
+    (docListeners.click || []).forEach((fn) => fn({ target: linkRead, button: 0, defaultPrevented: false, preventDefault() { linkClickPrevented = true; } }));
+    assert.strictEqual(linkClickPrevented, false, 'MPA compat lets browser perform native navigation so Rin+ initializes cleanly on every page');
+
+    // 5. Conflict avoidance: buy, reply-refresh-free, Ctrl+Enter, defer images, title counter, announcement folder
+    let buyPrevented = false;
+    (docCaptureListeners.click || []).forEach((fn) => fn({ target: origBuyBtn, button: 0, defaultPrevented: false, preventDefault() { buyPrevented = true; }, stopImmediatePropagation() {} }));
+    assert.strictEqual(buyPrevented, false, 'yields buytopic button to Rin+ when rinsp-sell-enhanced / relay button present');
+
+    let replyPrevented = false;
+    (docListeners.submit || []).forEach((fn) => fn({ target: rinspReplyForm, submitter: rinspSubmit, defaultPrevented: false, preventDefault() { replyPrevented = true; } }));
+    assert.strictEqual(replyPrevented, false, 'yields .rinsp-reply-refresh-free form submit to Rin+ (no double reply)');
+
+    let ctrlEnterStopped = false;
+    (docCaptureListeners.keydown || []).forEach((fn) => fn({ target: rinspTa, key: 'Enter', keyCode: 13, ctrlKey: true, defaultPrevented: false, isComposing: false, preventDefault() {}, stopImmediatePropagation() { ctrlEnterStopped = true; } }));
+    assert.strictEqual(ctrlEnterStopped, false, 'yields Ctrl+Enter inside .rinsp-reply-refresh-free to Rin+');
+
+    assert.strictEqual(deferImg.getAttribute('data-sp-img-fallback'), null, 'broken_images skips Rin+ data-rinsp-defer-src deferred placeholder images');
+    const spTitleWc = rinspTitleWrap.querySelector('.sp-title-wc');
+    assert.ok(!spTitleWc || spTitleWc.style.display === 'none', 'word_count hides duplicate .sp-title-wc when Rin+ .rinsp-input-max-hint exists');
+    assert.strictEqual(ajaxTable.querySelector('tr.sp-pin-toggle-row'), null, 'pinned_threads yields when Rin+ .rinsp-announcement-toggler exists');
+
+    // 6. Vote form in MPA compat mode: skips 2s wait and calls location.replace (so Rin+ reloads cleanly)
+    let votePrevented = false;
+    (docListeners.submit || []).forEach((fn) => fn({ target: voteForm, submitter: voteBtn, defaultPrevented: false, preventDefault() { votePrevented = true; } }));
+    assert.strictEqual(votePrevented, true, 'vote submit still skips 2s redirect page in MPA compat mode');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(replacedUrls[replacedUrls.length - 1], 'https://www.spring-plus.net/read.php?tid=100', 'MPA vote success navigates via location.replace so Rin+ stays intact');
+
+    // 7. Settings modal reflects Rin+ compat mode & dual-dark warning
+    const fabBtn = doc.getElementById('sp-dark-fab');
+    (fabBtn._listeners.contextmenu || []).forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} }));
+    const modal = doc.getElementById('sp-dark-settings-mask');
+    assert.ok(modal && modal.innerHTML.includes('已检测到「凛+」：自动启用 MPA 兼容加速'), 'settings modal displays Rin+ MPA compat status');
+    assert.ok(modal.innerHTML.includes('检测到凛+自带暗黑同时开启'), 'settings modal displays dual-dark warning');
+
+    console.log('[PASS] Suite 9: Rin+ (demo.js) coexistence, dual-mode Turbo Speculation Rules prefetch, CSSOM protection & 7-point conflict avoidance');
 }
 
 (async () => {
@@ -2788,7 +3148,8 @@ function runLateBootHintTests() {
     runBrokenImageTests();
     await runDecoupledTurboAndUiManagerTests();
     runLateBootHintTests();
-    console.log('\nALL 8 SPRING_PLUS_DARK TEST SUITES PASSED!');
+    await runRinspCompatTests();
+    console.log('\nALL 9 SPRING_PLUS_DARK TEST SUITES PASSED!');
 })().catch((err) => {
     console.error(err);
     process.exit(1);
