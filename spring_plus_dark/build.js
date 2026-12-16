@@ -42,10 +42,12 @@ const DARK_THEME_MODULES = [
 
 const UI_COMPONENT_MODULES = [
     'ui/components/progress_bar.js',
+    'ui/components/turbo_notice.js',
     'ui/components/board_announcement.js',
     'ui/components/pinned_threads.js',
     'ui/components/moderator_columns.js',
     'ui/components/page_enhancers.js',
+    'ui/components/word_count.js',
     'ui/components/broken_images.js',
     'ui/components/late_boot_hint.js',
     'ui/components/fab.js',

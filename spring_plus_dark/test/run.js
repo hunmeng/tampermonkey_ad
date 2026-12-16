@@ -21,6 +21,8 @@ function runStaticAudit() {
     assert.ok(source.includes('// [module] turbo/engine.js'), 'built bundle contains turbo/engine.js');
     assert.ok(source.includes('// [module] ui/manager.js'), 'built bundle contains ui/manager.js');
     assert.ok(source.includes('// [module] ui/themes/dark/theme.js'), 'built bundle contains ui/themes/dark/theme.js');
+    assert.ok(source.includes('// [module] ui/components/turbo_notice.js'), 'built bundle contains turbo_notice.js');
+    assert.ok(source.includes('// [module] ui/components/word_count.js'), 'built bundle contains word_count.js');
     assert.ok(source.includes('// [module] ui/components/late_boot_hint.js'), 'built bundle contains late_boot_hint.js');
     assert.ok(source.includes('// [module] ui/components/settings_modal.js'), 'built bundle contains settings_modal.js');
     assert.ok(source.includes('// [module] app/main.js'), 'built bundle contains app/main.js');
@@ -33,7 +35,7 @@ function runStaticAudit() {
     assert.ok(!codeOnly.includes(':has('), 'must have ZERO streaming :has() invalidators');
     assert.ok(source.includes('.input:not([data-sp-title-wrap="1"])'), 'components.js .input rule must not re-border post.php title wrapper');
     assert.ok(source.includes('input:where(:not([type="checkbox"])'), 'components.js input base rule uses :where() so :focus and title input win specificity');
-    assert.ok(source.length < 295000, `built bundle should stay lean (<295KB), got ${source.length} chars`);
+    assert.ok(source.length < 375000, `built bundle should stay lean (<375KB), got ${source.length} chars`);
     console.log(`[PASS] Suite 1: Static performance & modular build audit (${(source.length / 1024).toFixed(1)} KB)`);
 }
 
@@ -280,6 +282,7 @@ function runPerfAndModColumnTests() {
     assert.ok(css.includes('#editor-content{position:relative!important;display:block!important;width:100%!important;padding:34px 0 0!important') && css.includes('#editor-tab{position:absolute!important;top:4px!important;left:0!important') && css.includes('#editor-tool{position:absolute!important;top:4px!important;right:0!important') && css.includes('[data-sp-title-wrap="1"]') && css.includes('transform:scale(1.32)!important') && css.includes('box-sizing:content-box!important') && css.includes('i.sp-ed-break{flex-basis:100%!important') && css.includes('.editor-mwidth select,html[data-sp-dark="1"] #attach select{width:auto!important;min-width:108px!important'), 'post.php merges tab/tool onto single rail, centers toolbar rows, widens selects, and scales icons without clipping');
     assert.ok(css.includes('#breadcrumbs{display:flex!important;align-items:center!important;flex-wrap:nowrap!important;width:100%!important;height:36px!important') && css.includes('#breadcrumbs>span.crumbs-item:first-child{margin-right:8px!important}') && css.includes('#breadcrumbs img[src*="home"]{display:block!important;margin:0!important') && css.includes('#breadcrumbs .abtn{display:inline-flex!important;align-items:center!important'), '#breadcrumbs centers home icon (strips inline margin-top:6px), adds 8px gap, and uses 36px flex alignment');
     assert.ok(css.includes('#fav-fid{display:flex!important;align-items:center!important') && css.includes('div.h2{display:flex!important;align-items:center!important') && css.includes('.tiptop{display:flex!important;align-items:center!important') && css.includes('.tipad .readbot{order:1!important'), '#infobox hot-boards, read.php div.h2, .tiptop and .tipad/.readbot use flex vertical centering and pill spacing');
+    assert.ok(css.includes('.tt2[data-sp-poll="1"]') && css.includes('.sp-poll-meter') && css.includes('.sp-poll-opt input:checked+.sp-poll-opt-text'), 'poll card CSS enhances .tt2 poll list with modern bars and checked highlight');
 
     console.log(`[PASS] Suite 2: 3,000+ node benchmark (${elapsed.toFixed(2)}ms) & empty mod column collapse`);
 }
@@ -911,6 +914,28 @@ async function runTurboNavigationTests() {
             for (const p of parts) {
                 if (p === 'span[data-sp-script-slot]') { if (this.tagName === 'SPAN' && this.hasAttribute('data-sp-script-slot')) return true; continue; }
                 if (p === 'input[name="atc_title"]') { if (this.tagName === 'INPUT' && this.getAttribute('name') === 'atc_title') return true; continue; }
+                if (p === 'input[name="action"]') { if (this.tagName === 'INPUT' && (this.name === 'action' || this.getAttribute('name') === 'action')) return true; continue; }
+                if (p === 'select[name="action"]') { if (this.tagName === 'SELECT' && (this.name === 'action' || this.getAttribute('name') === 'action')) return true; continue; }
+                if (p === 'textarea[name="atc_content"]') { if (this.tagName === 'TEXTAREA' && (this.name === 'atc_content' || this.getAttribute('name') === 'atc_content')) return true; continue; }
+                if (p === 'textarea#textarea') { if (this.tagName === 'TEXTAREA' && this.id === 'textarea') return true; continue; }
+                if (p === 'input[name="msg_title"]') { if (this.tagName === 'INPUT' && (this.name === 'msg_title' || this.getAttribute('name') === 'msg_title')) return true; continue; }
+                if (p === '#htmlarea iframe') { if (this.tagName === 'IFRAME' && this.closest('#htmlarea')) return true; continue; }
+                if (p === '.wysiwyg iframe') { if (this.tagName === 'IFRAME' && this.closest('.wysiwyg')) return true; continue; }
+                if (p === '.sp-wc-pill[data-sp-word-check="1"]') { if (this.classList.contains('sp-wc-pill') && this.getAttribute('data-sp-word-check') === '1') return true; continue; }
+                if (p === 'input[type="button"]') { if (this.tagName === 'INPUT' && (this.type === 'button' || this.getAttribute('type') === 'button')) return true; continue; }
+                if (p === 'input[type="submit"][name="Submit"]') { if (this.tagName === 'INPUT' && (this.type === 'submit' || this.getAttribute('type') === 'submit') && (this.name === 'Submit' || this.getAttribute('name') === 'Submit')) return true; continue; }
+                if (p === 'button[type="submit"][name="Submit"]') { if (this.tagName === 'BUTTON' && (this.type === 'submit' || this.getAttribute('type') === 'submit') && (this.name === 'Submit' || this.getAttribute('name') === 'Submit')) return true; continue; }
+                if (p === 'input[type="submit"]') { if (this.tagName === 'INPUT' && (this.type === 'submit' || this.getAttribute('type') === 'submit')) return true; continue; }
+                if (p === 'button[type="submit"]') { if (this.tagName === 'BUTTON' && (this.type === 'submit' || this.getAttribute('type') === 'submit')) return true; continue; }
+                if (p === 'input[type="file"]') { if (this.tagName === 'INPUT' && (this.type === 'file' || this.getAttribute('type') === 'file')) return true; continue; }
+                if (p === 'img[src*="ck.php"]') { if (this.tagName === 'IMG' && (this.src || this.getAttribute('src') || '').includes('ck.php')) return true; continue; }
+                if (p === 'img[src*="tab-two.gif"]') { if (this.tagName === 'IMG' && (this.src || this.getAttribute('src') || '').includes('tab-two.gif')) return true; continue; }
+                if (p === 'input[name^="voteid"]') { if (this.tagName === 'INPUT' && (this.name || this.getAttribute('name') || '').startsWith('voteid')) return true; continue; }
+                if (p === 'input[type="radio"]') { if (this.tagName === 'INPUT' && (this.type === 'radio' || this.getAttribute('type') === 'radio')) return true; continue; }
+                if (p === 'input[type="checkbox"]') { if (this.tagName === 'INPUT' && (this.type === 'checkbox' || this.getAttribute('type') === 'checkbox')) return true; continue; }
+                if (p === '.pages .pagesone') { if (this.classList.contains('pagesone') && this.closest('.pages')) return true; continue; }
+                const anchorNameMatch = p.match(/^a\[name="([^"]+)"\]$/);
+                if (anchorNameMatch) { if (this.tagName === 'A' && this.getAttribute('name') === anchorNameMatch[1]) return true; continue; }
                 if (p === '#editor-button #wy_bold') { if (this.id === 'wy_bold' && this.closest('#editor-button')) return true; continue; }
                 if (p === '#editor-button .sp-ed-break') { if (this.classList.contains('sp-ed-break') && this.closest('#editor-button')) return true; continue; }
                 const slotMatch = p.match(/^span\[data-sp-script-slot="(\d+)"\]$/);
@@ -998,6 +1023,10 @@ async function runTurboNavigationTests() {
             const isProfile = htmlStr.includes('PROFILE_BODY_STYLE_MARKER');
             const isSearchResults = htmlStr.includes('SEARCH_RESULTS_RPG');
             const isUnlocked = htmlStr.includes('UNLOCKED_LINK_2535702');
+            const isPollThread = htmlStr.includes('POLL_THREAD_3028931');
+            const isReplied = htmlStr.includes('REPLIED_FLOOR_2535702');
+            const isNewTopic = htmlStr.includes('NEW_TOPIC_998877');
+            const isDirect302 = htmlStr.includes('DIRECT_302_REPLY');
             const isDupErr = htmlStr.includes('DUP_BUY_ERR');
             const isPostEditor = htmlStr.includes('POST_EDITOR_MARKER');
             const isSlow = htmlStr.includes('SLOW_WIDGET_MARKER');
@@ -1016,17 +1045,26 @@ async function runTurboNavigationTests() {
                 h.appendChild(new MockEl('script', { attrs: { src: 'js/wind_c_editor.js' } }));
                 const wrap = new MockEl('div', { id: 'wrapA' });
                 const main = new MockEl('div', { id: 'main', textContent: 'POST_EDITOR_CONTENT' });
+                const formEl = new MockEl('form', { attrs: { name: 'FORM', action: 'post.php?', method: 'post' } });
                 const titleRow = new MockEl('div', { className: 'title-row' });
                 const titleBox = new MockEl('div', { className: 'fl input f_one' });
                 const titleInput = new MockEl('input', { attrs: { name: 'atc_title' } });
+                titleInput.name = 'atc_title';
+                titleInput.value = '';
                 titleBox.appendChild(titleInput);
                 titleRow.appendChild(titleBox);
-                main.appendChild(titleRow);
+                formEl.appendChild(titleRow);
                 const editorMainEl = new MockEl('div', { id: 'editor-main' });
                 const editorTabEl = new MockEl('div', { id: 'editor-tab' });
                 editorTabEl.appendChild(new MockEl('span', { id: 'wy_windcode', textContent: 'WindCode' }));
                 editorTabEl.appendChild(new MockEl('span', { id: 'wy_htmlmode', textContent: '所见即所得' }));
                 editorMainEl.appendChild(editorTabEl);
+                const editorToolEl = new MockEl('div', { id: 'editor-tool' });
+                const wcSpan = new MockEl('span');
+                const wcLink = new MockEl('a', { attrs: { href: 'javascript:;', onclick: 'checklength(document.FORM);' }, textContent: '字数检查' });
+                wcSpan.appendChild(wcLink);
+                editorToolEl.appendChild(wcSpan);
+                editorMainEl.appendChild(editorToolEl);
                 const editorBtnEl = new MockEl('div', { id: 'editor-button' });
                 const btnSpan = new MockEl('span', { className: 'editor-button' });
                 btnSpan.appendChild(new MockEl('span', { id: 'wy_sell', textContent: '出售' }));
@@ -1034,9 +1072,13 @@ async function runTurboNavigationTests() {
                 editorBtnEl.appendChild(btnSpan);
                 editorMainEl.appendChild(editorBtnEl);
                 const wysiwygEl = new MockEl('div', { className: 'wysiwyg' });
-                wysiwygEl.appendChild(new MockEl('textarea', { id: 'textarea' }));
+                const taEl = new MockEl('textarea', { id: 'textarea', attrs: { name: 'atc_content' } });
+                taEl.name = 'atc_content';
+                taEl.value = '';
+                wysiwygEl.appendChild(taEl);
                 editorMainEl.appendChild(wysiwygEl);
-                main.appendChild(editorMainEl);
+                formEl.appendChild(editorMainEl);
+                main.appendChild(formEl);
                 const initMode = htmlStr.includes('POST_DEFAULT_WYSIWYG') ? 'wysiwyg' : 'textmode';
                 main.appendChild(new MockEl('script', { textContent: `window.editor = new window.WYSIWYD("${initMode}"); window.editor.init();` }));
                 wrap.appendChild(main);
@@ -1057,9 +1099,112 @@ async function runTurboNavigationTests() {
                 const wrap = new MockEl('div', { id: 'wrapA' });
                 wrap.appendChild(new MockEl('div', { id: 'main', textContent: 'SEARCH_RESULTS_RPG' }));
                 b.appendChild(wrap);
+            } else if (isPollThread) {
+                const isAfterVote = htmlStr.includes('POLL_VOTED_30');
+                const makeTextNode = (txt) => ({
+                    nodeType: 3,
+                    nodeValue: txt,
+                    parentNode: null,
+                    get textContent() { return this.nodeValue; },
+                    remove() {
+                        if (this.parentNode) {
+                            const idx = this.parentNode.childNodes.indexOf(this);
+                            if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
+                            this.parentNode = null;
+                        }
+                    }
+                });
+                const wrap = new MockEl('div', { id: 'wrapA' });
+                const main = new MockEl('div', { id: 'main' });
+                const form = new MockEl('form', { attrs: { action: 'job.php?action=vote', method: 'post', name: 'vote' } });
+                const verifyIn = new MockEl('input', { attrs: { type: 'hidden', name: 'verify', value: '7d434c5f' } });
+                verifyIn.name = 'verify'; verifyIn.type = 'hidden'; verifyIn.value = '7d434c5f';
+                form.appendChild(verifyIn);
+                const tt2 = new MockEl('div', { className: 'tt2' });
+                const table = new MockEl('table');
+                const tbody = new MockEl('tbody');
+                const headTr = new MockEl('tr');
+                const headTh = new MockEl('th', { className: 'h', attrs: { colspan: '2' } });
+                const frSpan = new MockEl('span', { className: 'fr' });
+                frSpan.appendChild(new MockEl('a', { attrs: { href: 'read.php?fid-9-tid-3028931-viewvoter-yes.html' }, textContent: '查看投票的会员' }));
+                headTh.appendChild(frSpan);
+                headTh.appendChild(makeTextNode('总共有'));
+                headTh.appendChild(new MockEl('b', { textContent: isAfterVote ? '45' : '44' }));
+                headTh.appendChild(makeTextNode('人参与本次投票'));
+                headTr.appendChild(headTh);
+                tbody.appendChild(headTr);
+
+                const pollItems = [
+                    { id: '0', label: '钱', votes: isAfterVote ? 30 : 29, width: '322', voter: '会员A' },
+                    { id: '1', label: '工作', votes: 3, width: '33' },
+                    { id: '2', label: '感情', votes: 0, width: '0' },
+                    { id: '3', label: '未来', votes: 12, width: '133' }
+                ];
+                for (const item of pollItems) {
+                    const tr = new MockEl('tr');
+                    const th = new MockEl('th', { attrs: { width: '40%' } });
+                    const radio = new MockEl('input', { attrs: { type: 'radio', value: item.id, name: 'voteid[]', onclick: 'checkVote(this)' } });
+                    radio.name = 'voteid[]'; radio.type = 'radio'; radio.value = item.id; radio.checked = false;
+                    th.appendChild(radio);
+                    th.appendChild(makeTextNode(item.label));
+                    const td = new MockEl('td');
+                    const img = new MockEl('img', { attrs: { src: 'images/colorImagination/tab-two.gif', width: item.width, height: '15' } });
+                    td.appendChild(img);
+                    td.appendChild(makeTextNode(`\u00a0${item.votes}\u00a0票`));
+                    if (item.voter) {
+                        td.appendChild(new MockEl('a', { attrs: { href: 'u.php?action-show-uid-1.html' }, textContent: item.voter }));
+                    }
+                    tr.appendChild(th);
+                    tr.appendChild(td);
+                    tbody.appendChild(tr);
+                }
+
+                const footTr = new MockEl('tr');
+                footTr.appendChild(new MockEl('th', { className: 'tr4 s3' }));
+                const footTd = new MockEl('td', { className: 'tr4' });
+                const footDiv = new MockEl('div');
+                const tidIn = new MockEl('input', { attrs: { type: 'hidden', name: 'tid', value: '3028931' } });
+                tidIn.name = 'tid'; tidIn.type = 'hidden'; tidIn.value = '3028931';
+                const voteSubmit = new MockEl('input', { className: 'btn', attrs: { type: 'submit', value: '提 交' } });
+                voteSubmit.type = 'submit'; voteSubmit.value = '提 交';
+                footDiv.appendChild(tidIn);
+                footDiv.appendChild(makeTextNode('\u00a0\u00a0'));
+                footDiv.appendChild(voteSubmit);
+                footTd.appendChild(footDiv);
+                footTr.appendChild(footTd);
+                tbody.appendChild(footTr);
+
+                table.appendChild(tbody);
+                tt2.appendChild(table);
+                form.appendChild(tt2);
+                main.appendChild(form);
+                wrap.appendChild(main);
+                b.appendChild(wrap);
             } else if (isUnlocked) {
                 const wrap = new MockEl('div', { id: 'wrapA' });
                 wrap.appendChild(new MockEl('div', { id: 'main', textContent: 'UNLOCKED_LINK_2535702' }));
+                b.appendChild(wrap);
+            } else if (isReplied || isDirect302) {
+                const wrap = new MockEl('div', { id: 'wrapA' });
+                const main = new MockEl('div', { id: 'main', textContent: isDirect302 ? 'DIRECT_302_REPLY' : 'REPLIED_FLOOR_2535702' });
+                const anchorA = new MockEl('a', { attrs: { name: 'a' } });
+                anchorA.scrollIntoView = () => scrollLog.push(['anchor', 'a']);
+                main.appendChild(anchorA);
+                if (isReplied) {
+                    const qrForm = new MockEl('form', { attrs: { name: 'FORM', action: 'post.php?', method: 'post' } });
+                    const qrTa = new MockEl('textarea', { attrs: { name: 'atc_content' } });
+                    qrTa.name = 'atc_content'; qrTa.value = '';
+                    const qrSubmit = new MockEl('input', { attrs: { type: 'submit', name: 'Submit', value: ' 提 交 ' } });
+                    qrSubmit.name = 'Submit'; qrSubmit.type = 'submit'; qrSubmit.value = ' 提 交 ';
+                    qrForm.appendChild(qrTa);
+                    qrForm.appendChild(qrSubmit);
+                    main.appendChild(qrForm);
+                }
+                wrap.appendChild(main);
+                b.appendChild(wrap);
+            } else if (isNewTopic) {
+                const wrap = new MockEl('div', { id: 'wrapA' });
+                wrap.appendChild(new MockEl('div', { id: 'main', textContent: 'NEW_TOPIC_998877' }));
                 b.appendChild(wrap);
             } else if (isDupErr) {
                 const wrap = new MockEl('div', { id: 'wrapA' });
@@ -1084,7 +1229,7 @@ async function runTurboNavigationTests() {
                 b.appendChild(wrap);
             }
             return {
-                title: isSlow ? '慢挂件页 - 南+' : isPostEditor ? '发表新帖 - 南+' : (isU ? '用户中心 - 南+' : (isProfile ? '设置中心 - 南+' : (isSearchResults ? '搜索结果: RPG - 南+' : (isUnlocked ? '已解锁帖子 - 南+' : (isDupErr ? '您已经购买此帖 - 南+' : '茶馆 - 南+'))))),
+                title: isSlow ? '慢挂件页 - 南+' : isPostEditor ? '发表新帖 - 南+' : (isPollThread ? (htmlStr.includes('POLL_VOTED_30') ? '投票帖(已投) - 南+' : '投票帖 - 南+') : (isU ? '用户中心 - 南+' : (isProfile ? '设置中心 - 南+' : (isSearchResults ? '搜索结果: RPG - 南+' : (isReplied ? '已回复帖子 - 南+' : (isDirect302 ? '302直达回复 - 南+' : (isNewTopic ? '全新主题998877 - 南+' : (isUnlocked ? '已解锁帖子 - 南+' : (isDupErr ? '您已经购买此帖 - 南+' : '茶馆 - 南+'))))))))),
                 head: h,
                 body: b,
                 createElement: (t) => new MockEl(t),
@@ -1157,6 +1302,27 @@ async function runTurboNavigationTests() {
         } else if (urlStr.includes('search.php') && opts && opts.method === 'POST') {
             respUrl = 'https://www.spring-plus.net/search.php?step=2&sid=99';
             bodyText = '<html><head></head><body><div id="wrapA"><div id="main">SEARCH_RESULTS_RPG</div></div></body></html>';
+        } else if (urlStr.includes('post.php') && opts && opts.method === 'POST') {
+            const payload = String(opts.body || '');
+            if (payload.includes('err=flood')) {
+                bodyText = '<html><head><title>提示信息</title></head><body><div id="wrapA"><div id="main"><div class="t"><table><tr><td class="f_one"><center>灌水预防机制已经打开，在 15 秒内不能发帖<br><input type="button" value="返回上一页" onclick="javascript:history.go(-1);"></center></td></tr></table></div></div></div></body></html>';
+            } else if (payload.includes('err=captcha')) {
+                bodyText = '<html><head><title>提示信息</title></head><body><div id="wrapA"><div id="main"><div class="t"><table><tr><td class="f_one"><center>验证码不正确，请重新输入<br><input type="button" value="返回上一页" onclick="javascript:history.go(-1);"></center></td></tr></table></div></div></div></body></html>';
+            } else if (payload.includes('audit=1')) {
+                bodyText = '<html><head><meta http-equiv="refresh" content="2;url=thread.php?fid=9"></head><body><div id="wrapA"><div id="main"><div class="t"><table><tr><td class="f_one"><center>发帖完毕，您的帖子需要审核后才能显示<br><a href="thread.php?fid=9">如果您的浏览器没有自动跳转,请点击这里</a></center></td></tr></table></div></div></div></body></html>';
+            } else if (payload.includes('direct302=1')) {
+                respUrl = 'https://www.spring-plus.net/read.php?tid=3030001&page=e#a';
+                bodyText = '<html><head></head><body><div id="wrapA"><div id="main">DIRECT_302_REPLY</div></div></body></html>';
+            } else if (payload.includes('action=new')) {
+                bodyText = '<html><head><style>' + 'a{color:#000}'.repeat(400) + '</style><meta http-equiv="refresh" content="2;url=http://spring-plus.net/read.php?tid=998877"></head><body><div id="wrapA"><div id="main"><div class="t"><table><tr><td class="f_one"><center>发帖完毕<br><a href="read.php?tid=998877">如果您的浏览器没有自动跳转,请点击这里</a></center></td></tr></table></div></div></div></body></html>';
+            } else {
+                // Include >4KB inline <style> before <meta refresh> to verify extended head scan!
+                bodyText = '<html><head><style>' + 'body{background:#fff}'.repeat(260) + '</style><meta http-equiv="refresh" content="2;url=read.php?tid=2535702&page=e#a"></head><body><div id="wrapA"><div id="main"><div class="t"><table><tr><td class="f_one"><center>回复完毕<br><a href="read.php?tid=2535702&page=e#a">如果您的浏览器没有自动跳转,请点击这里</a></center></td></tr></table></div></div></div></body></html>';
+            }
+        } else if (urlStr.includes('tid=2535702') && urlStr.includes('page=e')) {
+            bodyText = '<html><head></head><body><div id="wrapA"><div id="main">REPLIED_FLOOR_2535702</div></div></body></html>';
+        } else if (urlStr.includes('tid=998877')) {
+            bodyText = '<html><head></head><body><div id="wrapA"><div id="main">NEW_TOPIC_998877</div></div></body></html>';
         } else if (urlStr.includes('wind_c_editor.js')) {
             bodyText = `window.WYSIWYD = function(m){ this._editMode = m; };
             window.WYSIWYD.prototype.initIframe = function() {
@@ -1186,9 +1352,9 @@ async function runTurboNavigationTests() {
                 if (this._editMode === 'wysiwyg') this.initIframe();
             };`;
         } else if (urlStr.includes('post.php') && urlStr.includes('wysiwyg=1')) {
-            bodyText = '<html><head></head><body>POST_EDITOR_MARKER POST_DEFAULT_WYSIWYG</body></html>';
+            bodyText = '<html><head><script>var postminchars = parseInt("0"); var postmaxchars = parseInt("50000");</script></head><body>POST_EDITOR_MARKER POST_DEFAULT_WYSIWYG</body></html>';
         } else if (urlStr.includes('post.php')) {
-            bodyText = '<html><head></head><body>POST_EDITOR_MARKER</body></html>';
+            bodyText = '<html><head><script>var postminchars = parseInt("10"); var postmaxchars = parseInt("100");</script></head><body>POST_EDITOR_MARKER</body></html>';
         } else if (urlStr.includes('index_widget.js')) {
             bodyText = 'document.write("<div class=\\"w-item\\">WIDGET_LOADED</div>");';
         } else if (urlStr.includes('u.php')) {
@@ -1202,6 +1368,17 @@ async function runTurboNavigationTests() {
             bodyText = '<html><head><meta http-equiv="refresh" content="0; url=\'read.php?tid=3029127\'"></head><body>Redirecting...</body></html>';
         } else if (urlStr.includes('tid=3029127')) {
             bodyText = '<html><head></head><body>NEXT_TOPIC_3029127</body></html>';
+        } else if (urlStr.includes('action=vote') && opts && opts.method === 'POST') {
+            const payload = String(opts.body || '');
+            if (payload.includes('dupvote=1')) {
+                bodyText = '<html><head><title>提示信息</title></head><body><div id="wrapA"><div id="main"><div class="t"><table><tr><td class="f_one"><center>您已经投过票了<br><input type="button" value="返回上一页" onclick="javascript:history.go(-1);"></center></td></tr></table></div></div></div></body></html>';
+            } else {
+                bodyText = '<html><head><meta http-equiv="refresh" content="2;url=read.php?tid=3028931&voted=1"></head><body><div id="wrapA"><div id="main"><div class="t"><table><tr><td class="f_one"><center>投票成功<br><a href="read.php?tid=3028931&voted=1">如果您的浏览器没有自动跳转,请点击这里</a></center></td></tr></table></div></div></div></body></html>';
+            }
+        } else if (urlStr.includes('3028931') && urlStr.includes('voted=1')) {
+            bodyText = '<html><head></head><body><div id="wrapA"><div id="main">POLL_THREAD_3028931 POLL_VOTED_30</div></div></body></html>';
+        } else if (urlStr.includes('3028931')) {
+            bodyText = '<html><head></head><body><div id="wrapA"><div id="main">POLL_THREAD_3028931</div></div></body></html>';
         } else if (urlStr.includes('action=buytopic') && urlStr.includes('dup=1')) {
             bodyText = '<html><head></head><body><div id="wrapA"><div id="main">DUP_BUY_ERR</div></div></body></html>';
         } else if (urlStr.includes('action=buytopic')) {
@@ -1385,7 +1562,7 @@ async function runTurboNavigationTests() {
     assert.strictEqual(bodyEl.querySelectorAll('style').length, 0);
     assert.strictEqual(mainStyleAppends, 1);
 
-    // O. Submitting search.php POST form runs via Turbo with 0ms white flash, while post.php form stays native!
+    // O. Submitting search.php POST form runs via Turbo with 0ms white flash, while non-search/non-post forms stay native!
     const searchForm = new MockEl('form', { attrs: { action: 'search.php', method: 'post' } });
     const kwInput = new MockEl('input', { attrs: { type: 'text', name: 'keyword', value: 'RPG' } });
     kwInput.name = 'keyword'; kwInput.type = 'text'; kwInput.value = 'RPG';
@@ -1405,10 +1582,119 @@ async function runTurboNavigationTests() {
     assert.ok(fetchLog.some((x) => x.includes('POST:') && x.includes('keyword=RPG')), 'POST body serialized form fields accurately');
     assert.strictEqual(mainStyleAppends, 1, 'Main dark stylesheet STILL untouched after search submit!');
 
-    const postForm = new MockEl('form', { attrs: { action: 'post.php', method: 'post' } });
-    let postSubmitPrevented = false;
-    (docListeners.submit || []).forEach((fn) => fn({ target: postForm, defaultPrevented: false, preventDefault() { postSubmitPrevented = true; } }));
-    assert.strictEqual(postSubmitPrevented, false, 'post.php reply/new-topic form MUST NOT be intercepted');
+    // Unrelated POST forms (e.g. profile.php) and preview/target=_blank post.php forms MUST stay native
+    const profileForm = new MockEl('form', { attrs: { action: 'profile.php', method: 'post' } });
+    let profilePrevented = false;
+    (docListeners.submit || []).forEach((fn) => fn({ target: profileForm, defaultPrevented: false, preventDefault() { profilePrevented = true; } }));
+    assert.strictEqual(profilePrevented, false, 'profile.php form MUST NOT be intercepted');
+
+    const previewPostForm = new MockEl('form', { attrs: { action: 'post.php?action=preview', method: 'post' } });
+    let previewPrevented = false;
+    (docListeners.submit || []).forEach((fn) => fn({ target: previewPostForm, defaultPrevented: false, preventDefault() { previewPrevented = true; } }));
+    assert.strictEqual(previewPrevented, false, 'post.php?action=preview MUST NOT be intercepted');
+
+    const blankPostForm = new MockEl('form', { attrs: { action: 'post.php?', method: 'post', target: '_blank' } });
+    let blankPostPrevented = false;
+    (docListeners.submit || []).forEach((fn) => fn({ target: blankPostForm, defaultPrevented: false, preventDefault() { blankPostPrevented = true; } }));
+    assert.strictEqual(blankPostPrevented, false, 'post.php target=_blank MUST NOT be intercepted');
+
+    // O2. Quick Reply POST on read.php: zero-flash submit, skips 2s meta-refresh (even after >4KB <style>), scrolls to #a!
+    (docListeners.click || []).forEach((fn) => fn({ target: new MockEl('a', { attrs: { href: 'read.php?tid=2535702' } }), button: 0, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 30));
+    const replyForm = new MockEl('form', { attrs: { name: 'FORM', action: 'post.php?', method: 'post', enctype: 'multipart/form-data' } });
+    const replyAct = new MockEl('input', { attrs: { type: 'hidden', name: 'action', value: 'reply' } });
+    replyAct.name = 'action'; replyAct.type = 'hidden'; replyAct.value = 'reply';
+    const replyStep = new MockEl('input', { attrs: { type: 'hidden', name: 'step', value: '2' } });
+    replyStep.name = 'step'; replyStep.type = 'hidden'; replyStep.value = '2';
+    const replyTa = new MockEl('textarea', { attrs: { name: 'atc_content', onkeydown: 'quickpost(event)' } });
+    replyTa.name = 'atc_content'; replyTa.value = '感谢大佬分享！';
+    const replyBtn = new MockEl('input', { attrs: { type: 'submit', name: 'Submit', value: ' 提 交 ' } });
+    replyBtn.name = 'Submit'; replyBtn.type = 'submit'; replyBtn.value = ' 提 交 ';
+    replyForm.appendChild(replyAct);
+    replyForm.appendChild(replyStep);
+    replyForm.appendChild(replyTa);
+    replyForm.appendChild(replyBtn);
+    bodyEl.appendChild(replyForm);
+
+    // Client-side checkpost failure (e.defaultPrevented = true) MUST NOT submit
+    const fetchesBeforeBlocked = fetchLog.length;
+    (docListeners.submit || []).forEach((fn) => fn({ target: replyForm, submitter: replyBtn, defaultPrevented: true, preventDefault() {} }));
+    assert.strictEqual(fetchLog.length, fetchesBeforeBlocked, 'failed checkpost (defaultPrevented=true) skips Turbo post submit');
+
+    // Ctrl+Enter shortcut in textarea is captured and routed to requestSubmit(submitBtn) instead of raw form.submit()
+    let reqSubmitBtn = null;
+    replyForm.requestSubmit = (b) => { reqSubmitBtn = b; };
+    let quickKeyStopped = false;
+    (docCaptureListeners.keydown || []).forEach((fn) => fn({
+        target: replyTa, key: 'Enter', keyCode: 13, ctrlKey: true, defaultPrevented: false, isComposing: false,
+        preventDefault() {}, stopImmediatePropagation() { quickKeyStopped = true; }
+    }));
+    assert.strictEqual(quickKeyStopped, true, 'Ctrl+Enter in reply textarea stops native quickpost form.submit()');
+    assert.strictEqual(reqSubmitBtn, replyBtn, 'Ctrl+Enter delegates to form.requestSubmit(Submit) so checkpost + Turbo run');
+
+    // Server error (e.g. 灌水限制) MUST keep user draft intact, unlock Submit, restore multipart/form-data, reset main-world cnt=0 & show notice!
+    const errFlag = new MockEl('input', { attrs: { type: 'hidden', name: 'err', value: 'flood' } });
+    errFlag.name = 'err'; errFlag.type = 'hidden'; errFlag.value = 'flood';
+    const fileInput = new MockEl('input', { attrs: { type: 'file', name: 'attachment_1' } });
+    fileInput.name = 'attachment_1'; fileInput.type = 'file';
+    replyForm.appendChild(errFlag);
+    replyForm.appendChild(fileInput);
+    // Simulate checkpost side effects right before bubble listener: cnt=1, Submit.disabled=true, encoding mutated
+    win.cnt = 1;
+    replyBtn.disabled = true;
+    replyForm.encoding = 'application/x-www-form-urlencoded';
+    let floodPrevented = false;
+    (docListeners.submit || []).forEach((fn) => fn({ target: replyForm, submitter: replyBtn, defaultPrevented: false, preventDefault() { floodPrevented = true; } }));
+    assert.strictEqual(floodPrevented, true, 'post.php reply form submit MUST be Turbo-intercepted');
+    assert.strictEqual(replyBtn.value, '回复中...', 'reply submit button immediately shows 回复中...');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(replyForm.isConnected, true, 'server flood error keeps reply form & user draft intact!');
+    assert.strictEqual(replyTa.value, '感谢大佬分享！', 'typed reply text is 100% preserved on server error');
+    assert.strictEqual(replyBtn.disabled, false, 'Submit button unlocked after server error despite checkpost disabling it');
+    assert.strictEqual(replyBtn.value, ' 提 交 ', 'Submit button label restored after server error');
+    assert.strictEqual(replyForm.encoding, 'multipart/form-data', 'form.encoding restored to multipart/form-data for attachments');
+    assert.strictEqual(win.cnt, 0, 'main-world window.cnt reset to 0 so user can retry immediately');
+    const floodNotice = doc.getElementById('sp-turbo-notice');
+    assert.ok(floodNotice && floodNotice.getAttribute('data-sp-level') === 'error', 'error toast shown for flood control');
+    assert.ok(floodNotice.textContent.includes('15 秒内不能发帖'), 'toast shows exact PHPWind server error message');
+
+    // Captcha error refreshes ck.php image
+    const ckImg = new MockEl('img', { attrs: { src: 'ck.php?nowtime=100' } });
+    replyForm.appendChild(ckImg);
+    errFlag.value = 'captcha';
+    (docListeners.submit || []).forEach((fn) => fn({ target: replyForm, submitter: replyBtn, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(ckImg.src.includes('ck.php?nowtime=') && !ckImg.src.endsWith('=100'), 'captcha error automatically refreshes ck.php image');
+
+    // Successful quick reply on last page: skips 2s wait, swaps in-place (replaceState, no duplicate history), scrolls to #a!
+    errFlag.remove();
+    const historyLenBeforeReply = pushedHistory.length;
+    (docListeners.submit || []).forEach((fn) => fn({ target: replyForm, submitter: replyBtn, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 50));
+    assert.strictEqual(doc.title, '已回复帖子 - 南+', 'quick reply swapped cleanly to fresh thread page');
+    assert.strictEqual(locObj.href, 'https://www.spring-plus.net/read.php?tid=2535702&page=e#a', 'quick reply URL preserves #a anchor');
+    assert.strictEqual(pushedHistory.length, historyLenBeforeReply, 'same-thread last-page quick reply uses replaceState (no duplicate history)');
+    assert.deepStrictEqual(scrollLog[scrollLog.length - 1], ['anchor', 'a'], 'quick reply scrolls smoothly to #a anchor');
+    assert.strictEqual(mainStyleAppends, 1, 'Main dark stylesheet STILL untouched after quick reply!');
+    // read.php quick reply without native checklength link gets a live .sp-wc-pill beside Submit!
+    const qrPill = doc.querySelector('.sp-wc-pill[data-sp-word-check="1"]');
+    const qrLiveTa = doc.querySelector('textarea[name="atc_content"]');
+    assert.ok(qrPill && qrPill.textContent === '字数检查', 'read.php quick reply mounts live .sp-wc-pill when no native checklength link exists');
+    qrLiveTa.value = '回帖测试';
+    (qrLiveTa._listeners.change || []).forEach((fn) => fn());
+    assert.strictEqual(qrPill.textContent, '字数 4 · 12/50000B', 'read.php quick reply .sp-wc-pill live-counts chars & UTF-8 bytes');
+
+    // Direct HTTP 302 reply swaps in 1 fetch with 0 extra roundtrips
+    const directForm = new MockEl('form', { attrs: { name: 'FORM', action: 'post.php?', method: 'post' } });
+    const directFlag = new MockEl('input', { attrs: { type: 'hidden', name: 'direct302', value: '1' } });
+    directFlag.name = 'direct302'; directFlag.type = 'hidden'; directFlag.value = '1';
+    directForm.appendChild(directFlag);
+    bodyEl.appendChild(directForm);
+    const fetchesBeforeDirect = fetchLog.length;
+    (docListeners.submit || []).forEach((fn) => fn({ target: directForm, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(fetchLog.length, fetchesBeforeDirect + 1, 'HTTP 302 post.php response swaps directly with 0 extra fetches');
+    assert.strictEqual(doc.title, '302直达回复 - 南+');
 
     // P. Navigate back to index.php and verify 4-column dynamic summary widget link (target="_blank" + //spring-plus.net apex host on www.spring-plus.net) uses zero-flash Turbo!
     const linkHome = new MockEl('a', { attrs: { href: 'index.php' }, textContent: '首页' });
@@ -1447,14 +1733,73 @@ async function runTurboNavigationTests() {
     assert.ok(edBreakEl, 'post.php toolbar inserts .sp-ed-break before #wy_bold for clean 2-row grouping');
     assert.strictEqual(edBreakEl.parentNode.childNodes[edBreakEl.parentNode.childNodes.indexOf(edBreakEl) + 1].id, 'wy_bold', '.sp-ed-break sits directly before #wy_bold');
 
+    // Q1b. Word-count enhancement on post.php: live UTF-8 byte & char count (parsed from page postminchars=10/postmaxchars=100),
+    //      title badge, non-blocking checklength click (no native alert!), and WYSIWYG iframe live reading!
+    const wcBtn = doc.getElementById('editor-tool').querySelector('a');
+    const titleWcBadge = doc.querySelector('.sp-title-wc');
+    const postTa = doc.getElementById('textarea');
+    const postTitleInput = doc.querySelector('input[name="atc_title"]');
+    assert.ok(wcBtn && wcBtn.getAttribute('data-sp-word-check') === '1', 'post.php #editor-tool 字数检查 upgraded with data-sp-word-check');
+    assert.ok(titleWcBadge && titleWcBadge.textContent === '0/100 字', 'post.php title row mounts live .sp-title-wc badge');
+
+    // Under-min check (<10 bytes)
+    postTa.value = '你好'; // 2 chars, 6 UTF-8 bytes (< 10 min)
+    (postTa._listeners.change || []).forEach((fn) => fn());
+    assert.strictEqual(wcBtn.textContent, '字数不足 · 6/10B', 'live pill flags under-min bytes using board postminchars=10');
+    assert.strictEqual(wcBtn.getAttribute('data-sp-count-state'), 'error');
+
+    // Within-range check + title count + click replaces native alert with sleek #sp-turbo-notice!
+    postTitleInput.value = '深色模式测试标题'; // 8 chars, 24 bytes
+    (postTitleInput._listeners.change || []).forEach((fn) => fn());
+    assert.strictEqual(titleWcBadge.textContent, '8/100 字');
+    postTa.value = '你好世界\nA&B'; // 8 chars (7 non-space, 2 lines), CRLF+escape -> 你好世界(12)+\r\n(2)+A(1)+&amp;(5)+B(1) = 21 bytes
+    (postTa._listeners.change || []).forEach((fn) => fn());
+    assert.strictEqual(wcBtn.textContent, '字数 8 · 21/100B', 'live pill computes exact PHPWind CRLF+escaped UTF-8 byte length');
+    assert.strictEqual(wcBtn.getAttribute('data-sp-count-state'), null);
+
+    let wcAlertCalled = false;
+    win.alert = () => { wcAlertCalled = true; };
+    let wcStopped = false;
+    (docCaptureListeners.click || []).forEach((fn) => fn({
+        target: wcBtn, button: 0, defaultPrevented: false,
+        preventDefault() {}, stopImmediatePropagation() { wcStopped = true; }
+    }));
+    assert.strictEqual(wcStopped, true, 'clicking 字数检查 stops native onclick checklength alert');
+    assert.strictEqual(wcAlertCalled, false, 'window.alert is NEVER triggered by 字数检查');
+    const wcNotice = doc.getElementById('sp-turbo-notice');
+    assert.ok(wcNotice && wcNotice.getAttribute('data-sp-level') === 'success', '字数检查 opens non-blocking success notice');
+    assert.ok(wcNotice.textContent.includes('8 字（去空白 7 字，2 行）') && wcNotice.textContent.includes('21 / 100 字节') && wcNotice.textContent.includes('剩余 79 字节'), 'notice shows full content stats & remaining bytes');
+    assert.ok(wcNotice.textContent.includes('标题：8 / 100 字 · 24 / 300 字节'), 'notice includes title stats');
+
+    // Over-max check (>100 bytes)
+    postTa.value = '测'.repeat(40); // 40 chars, 120 UTF-8 bytes > 100
+    (postTa._listeners.change || []).forEach((fn) => fn());
+    assert.strictEqual(wcBtn.textContent, '字数超限 · 120/100B', 'over-max triggers error state on pill');
+    assert.strictEqual(wcBtn.getAttribute('data-sp-count-state'), 'error');
+    (docCaptureListeners.click || []).forEach((fn) => fn({ target: wcBtn, button: 0, defaultPrevented: false, preventDefault() {}, stopImmediatePropagation() {} }));
+    const wcOverNotice = doc.getElementById('sp-turbo-notice');
+    assert.ok(wcOverNotice && wcOverNotice.getAttribute('data-sp-level') === 'error' && wcOverNotice.textContent.includes('超出 20 字节'), 'over-max click shows error notice with excess bytes');
+
+    // Over-limit title check (>300 UTF-8 bytes)
+    postTitleInput.value = '标'.repeat(101); // 101 chars, 303 bytes
+    (postTitleInput._listeners.change || []).forEach((fn) => fn());
+    assert.strictEqual(titleWcBadge.getAttribute('data-sp-count-state'), 'error', 'title badge flags >100 chars / >300 bytes as error');
+    assert.ok(titleWcBadge.textContent.includes('303/300B 超限'));
+
     // Q2. Clicking #wy_htmlmode ("所见即所得") MUST darken the dynamically created WYSIWYG iframe
     //     even though wind_c_editor.js calls stopPropagation() (blocking all bubble-phase document click listeners)!
     const htmlModeTab = doc.getElementById('wy_htmlmode');
     assert.ok(htmlModeTab, 'post.php has #wy_htmlmode tab');
+    htmlModeTab.classList.add('buttonPressed');
     (docCaptureListeners.click || []).forEach((fn) => fn({ target: htmlModeTab, button: 0, defaultPrevented: false, preventDefault() {} }));
     const createdIframe = win.editor.initIframe();
     assert.ok(createdIframe && createdIframe.contentDocument, 'initIframe created WYSIWYG iframe');
-    await new Promise((r) => setTimeout(r, 20));
+    createdIframe.contentDocument.body.textContent = '所见即所得内容'; // 7 chars, 21 bytes
+    postTa.value = ''; // textarea is stale/empty while editing in WYSIWYG iframe!
+    await new Promise((r) => setTimeout(r, 95));
+    assert.strictEqual(wcBtn.textContent, '字数 7 · 21/100B', 'word count reads live WYSIWYG iframe body even when textarea is empty');
+    (docCaptureListeners.click || []).forEach((fn) => fn({ target: wcBtn, button: 0, defaultPrevented: false, preventDefault() {}, stopImmediatePropagation() {} }));
+    assert.ok(doc.getElementById('sp-turbo-notice').textContent.includes('[所见即所得]'), 'WYSIWYG word-count detail tags [所见即所得]');
     const iframeStyle = createdIframe.contentDocument.getElementById('sp-dark-mode-iframe-style');
     assert.ok(iframeStyle, 'capture-phase click on #wy_htmlmode MUST inject #sp-dark-mode-iframe-style into WYSIWYG iframe');
     assert.ok(
@@ -1501,6 +1846,39 @@ async function runTurboNavigationTests() {
     assert.strictEqual(typeof win.WYSIWYD, 'function', 'wind_c_editor.js replayed cleanly on 2nd post.php visit (投票)');
     assert.strictEqual(fetchLog.length, fetchesBeforePoll + 1, 'wind_c_editor.js served from cache (only 1 HTML fetch for poll page)');
 
+    // Q4. Submitting new topic from post.php replaces post.php in history, clears WYSIWYD/editor, normalizes apex host redirect & lands on new thread!
+    const newTopicForm = new MockEl('form', { attrs: { name: 'FORM', action: 'post.php?', method: 'post' } });
+    const newAct = new MockEl('input', { attrs: { type: 'hidden', name: 'action', value: 'new' } });
+    newAct.name = 'action'; newAct.type = 'hidden'; newAct.value = 'new';
+    const newBtn = new MockEl('input', { attrs: { type: 'submit', name: 'Submit', value: '发表新帖' } });
+    newBtn.name = 'Submit'; newBtn.type = 'submit'; newBtn.value = '发表新帖';
+    newTopicForm.appendChild(newAct);
+    newTopicForm.appendChild(newBtn);
+    bodyEl.appendChild(newTopicForm);
+    const historyBeforeNewTopic = pushedHistory.length;
+    (docListeners.submit || []).forEach((fn) => fn({ target: newTopicForm, submitter: newBtn, defaultPrevented: false, preventDefault() {} }));
+    assert.strictEqual(newBtn.value, '发帖中...', 'new topic submit button shows 发帖中...');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.strictEqual(doc.title, '全新主题998877 - 南+', 'new topic redirects cleanly without 2s wait or white flash');
+    assert.strictEqual(locObj.href, 'https://www.spring-plus.net/read.php?tid=998877', 'apex http://spring-plus.net redirect normalized to current https://www.spring-plus.net');
+    assert.strictEqual(pushedHistory.length, historyBeforeNewTopic, 'post.php -> new thread uses replaceState so Back skips stale editor');
+    assert.strictEqual(win.WYSIWYD, undefined, 'WYSIWYD cleared after posting new topic to read.php');
+
+    // Q5. Moderation notice ("需要审核") navigates via Turbo to thread.php AND shows persistent info toast!
+    const auditForm = new MockEl('form', { attrs: { name: 'FORM', action: 'post.php?', method: 'post' } });
+    const auditAct = new MockEl('input', { attrs: { type: 'hidden', name: 'action', value: 'new' } });
+    auditAct.name = 'action'; auditAct.type = 'hidden'; auditAct.value = 'new';
+    const auditFlag = new MockEl('input', { attrs: { type: 'hidden', name: 'audit', value: '1' } });
+    auditFlag.name = 'audit'; auditFlag.type = 'hidden'; auditFlag.value = '1';
+    auditForm.appendChild(auditAct);
+    auditForm.appendChild(auditFlag);
+    bodyEl.appendChild(auditForm);
+    (docListeners.submit || []).forEach((fn) => fn({ target: auditForm, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(locObj.href.includes('thread.php?fid=9'), 'moderation redirect lands on thread.php?fid=9');
+    const auditNotice = doc.getElementById('sp-turbo-notice');
+    assert.ok(auditNotice && auditNotice.getAttribute('data-sp-level') === 'info' && auditNotice.textContent.includes('审核'), 'moderation info toast shown after navigating to thread list');
+
     // R. Same-site apex/www/http mismatch & post.php #editor-main hint link (e.g. 求物/询问区 点击进入) uses zero-flash Turbo!
     const editorMain = new MockEl('div', { id: 'editor-main' });
     const linkBoardHint = new MockEl('a', { attrs: { href: 'http://spring-plus.net/thread.php?fid-48.html.html.html', target: '_blank' }, textContent: '求物/询问区 (点击进入)' });
@@ -1546,7 +1924,61 @@ async function runTurboNavigationTests() {
     assert.strictEqual(win.__spSlowTail, undefined, 'stale inline tail script from the left page must NOT run on the new page');
     assert.strictEqual(doc.addEventListener, docAddBefore, 'cancelled hydration restores document.addEventListener');
 
-    console.log('[PASS] Suite 5: Turbo nav, search.php POST submit, document.write slots, body JS replay, onload flush, prefetch, prev/next, buytopic & profile.php');
+    // S. Poll thread UI (.tt2 -> modern clickable labels, gradient meters, percentages, top-choice highlight, viewvoter preservation)
+    //    & zero-flash Turbo vote submission (job.php?action=vote: unchecked guard, error notice, in-place scroll-preserving refresh)!
+    const linkPollThread = new MockEl('a', { attrs: { href: 'read.php?tid-3028931-keyword-%E6%8A%95%E7%A5%A8.html' }, textContent: '投票帖' });
+    bodyEl.appendChild(linkPollThread);
+    (docListeners.click || []).forEach((fn) => fn({ target: linkPollThread, button: 0, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 40));
+    const pollBox = doc.querySelector('.tt2');
+    assert.ok(pollBox && pollBox.getAttribute('data-sp-poll') === '1', 'poll .tt2 marked data-sp-poll="1"');
+    assert.strictEqual(pollBox.querySelectorAll('img[src*="tab-two.gif"]').length, 0, 'legacy tab-two.gif bars replaced with modern CSS meters');
+    const pollRows = pollBox.querySelectorAll('tr').filter((tr) => tr.getAttribute('data-sp-poll-row') === '1');
+    assert.strictEqual(pollRows.length, 4, 'all 4 poll option rows enhanced');
+    assert.strictEqual(pollRows[0].getAttribute('data-sp-poll-top'), '1', 'leading option (29 votes) marked data-sp-poll-top="1"');
+    assert.strictEqual(pollRows[1].getAttribute('data-sp-poll-top'), null, 'non-leading option not marked top');
+    assert.ok(pollRows[0].querySelector('.sp-poll-opt') && pollRows[0].querySelector('.sp-poll-opt-text').textContent === '钱', 'option wrapped in clickable <label class="sp-poll-opt">');
+    assert.strictEqual(pollRows[0].querySelector('.sp-poll-votes').textContent, '29 票');
+    assert.strictEqual(pollRows[0].querySelector('.sp-poll-pct').textContent, '65.9%', 'percentage calculated accurately (29/44 = 65.9%)');
+    assert.strictEqual(pollRows[0].querySelector('.sp-poll-fill').style.width, '65.9%');
+    assert.strictEqual(pollRows[2].querySelector('.sp-poll-pct').textContent, '0%', 'zero-vote option renders clean 0%');
+    assert.ok(pollRows[0].querySelector('a') && pollRows[0].querySelector('a').textContent === '会员A', 'viewvoter member links preserved after meter');
+
+    // Unchecked vote submit is blocked locally with a friendly notice (0 network requests)
+    const voteForm = doc.querySelector('form');
+    const voteSubmitBtn = voteForm.querySelector('input[type="submit"]');
+    const fetchesBeforeUnchecked = fetchLog.length;
+    let votePrevented = false;
+    (docListeners.submit || []).forEach((fn) => fn({ target: voteForm, submitter: voteSubmitBtn, defaultPrevented: false, preventDefault() { votePrevented = true; } }));
+    assert.strictEqual(votePrevented, true, 'job.php?action=vote form MUST be Turbo-intercepted');
+    assert.strictEqual(fetchLog.length, fetchesBeforeUnchecked, 'unchecked vote submit sends 0 network requests');
+    assert.ok(doc.getElementById('sp-turbo-notice').textContent.includes('至少一个选项'));
+
+    // Duplicate vote server error keeps page intact, unlocks button & displays exact message
+    const firstRadio = pollRows[0].querySelector('input[type="radio"]');
+    firstRadio.checked = true;
+    const dupVoteFlag = new MockEl('input', { attrs: { type: 'hidden', name: 'dupvote', value: '1' } });
+    dupVoteFlag.name = 'dupvote'; dupVoteFlag.type = 'hidden'; dupVoteFlag.value = '1';
+    voteForm.appendChild(dupVoteFlag);
+    (docListeners.submit || []).forEach((fn) => fn({ target: voteForm, submitter: voteSubmitBtn, defaultPrevented: false, preventDefault() {} }));
+    assert.strictEqual(voteSubmitBtn.value, '投票中...', 'vote submit button shows 投票中...');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(voteSubmitBtn.disabled, false, 'vote button unlocked on duplicate vote error');
+    assert.strictEqual(voteSubmitBtn.value, '提 交', 'vote button text restored on error');
+    assert.ok(doc.getElementById('sp-turbo-notice').textContent.includes('您已经投过票了'));
+
+    // Successful vote skips 2s wait, refreshes in-place preserving scrollY, updates counts to 30 & shows success toast!
+    dupVoteFlag.remove();
+    win.scrollY = 420;
+    (docListeners.submit || []).forEach((fn) => fn({ target: voteForm, submitter: voteSubmitBtn, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 50));
+    assert.strictEqual(doc.title, '投票帖(已投) - 南+', 'successful vote refreshes poll page without white flash');
+    assert.deepStrictEqual(scrollLog[scrollLog.length - 1], [0, 420], 'in-place vote preserves scrollY');
+    const updatedRows = doc.querySelector('.tt2').querySelectorAll('tr').filter((tr) => tr.getAttribute('data-sp-poll-row') === '1');
+    assert.strictEqual(updatedRows[0].querySelector('.sp-poll-votes').textContent, '30 票', 'updated vote count rendered cleanly');
+    assert.strictEqual(doc.getElementById('sp-turbo-notice').getAttribute('data-sp-level'), 'success', 'vote success toast shown');
+
+    console.log('[PASS] Suite 5: Turbo nav, search.php/post.php/vote POST submit, poll UI enhancement, word-count, document.write slots, body JS replay, onload flush, prefetch, prev/next, buytopic & profile.php');
 }
 
 // ============================================================
@@ -2117,7 +2549,33 @@ async function runDecoupledTurboAndUiManagerTests() {
     assert.ok(/stream=\d{1,2}:\d+K,\d{3}:\d+K/.test(navLine(77)), 'debug trace notes the burst timeline (ms since headers : cumulative KB) (got: ' + navLine(77) + ')');
     assert.ok(/preview=skip\(ready@\d+ms\)/.test(navLine(79)), 'debug trace explains a skipped preview (got: ' + navLine(79) + ')');
 
-    console.log('[PASS] Suite 7: Standalone decoupled TurboEngine (0 UI deps), customSwap, UiManager route-scoped components, style-sync skip / perf trace & progressive preview');
+    // 5. Decoupled onNotice hook: plugin handles post.php error without UI imports; falls back to window.alert if unhandled
+    const env5 = makeMockDomEnv('https://spring-plus.net/read.php?tid=100');
+    const docListeners5 = {};
+    env5.doc.addEventListener = (t, fn) => { if (!docListeners5[t]) docListeners5[t] = []; docListeners5[t].push(fn); };
+    const alertLog5 = [];
+    env5.win.alert = (m) => alertLog5.push(m);
+    env5.sandbox.fetch = async () => {
+        const html = '<html><body><div id="main"><div class="t"><table><tr><td class="f_one"><center>内容不能为空<br><input type="button" value="返回上一页" onclick="history.go(-1)"></center></td></tr></table></div></div></body></html>';
+        const buf = new TextEncoder().encode(html).buffer;
+        return { ok: true, status: 200, url: 'https://spring-plus.net/post.php?', headers: { get: () => 'text/html; charset=utf-8' }, arrayBuffer: async () => buf };
+    };
+    vm.createContext(env5.sandbox);
+    vm.runInContext(standaloneTurboCode, env5.sandbox);
+    const notices5 = [];
+    const turbo5 = env5.sandbox.__exports.createTurboEngine();
+    turbo5.use({ onNotice: (n) => { notices5.push(n); return true; } });
+    turbo5.start();
+    const f5 = new env5.MockEl('form', { attrs: { action: 'post.php?', method: 'post' } });
+    env5.body.appendChild(f5);
+    (docListeners5.submit || []).forEach((fn) => fn({ target: f5, defaultPrevented: false, preventDefault() {} }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.strictEqual(notices5.length, 1, 'standalone TurboEngine emits onNotice to third-party plugin on post error');
+    assert.strictEqual(notices5[0].level, 'error');
+    assert.ok(notices5[0].message.includes('内容不能为空'));
+    assert.strictEqual(alertLog5.length, 0, 'window.alert suppressed when plugin handles onNotice');
+
+    console.log('[PASS] Suite 7: Standalone decoupled TurboEngine (0 UI deps), customSwap, UiManager route-scoped components, style-sync skip / perf trace, progressive preview & onNotice');
 }
 
 // ============================================================

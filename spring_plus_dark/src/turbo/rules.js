@@ -159,7 +159,8 @@ function decodeHtmlBuffer(buffer, contentType) {
 
 function extractHtmlRedirect(html, baseUrl) {
     if (!html) return null;
-    const headSlice = html.slice(0, 4096);
+    const headEnd = html.search(/<\/head>/i);
+    const headSlice = html.slice(0, headEnd > 0 ? Math.min(headEnd + 7, 32768) : 8192);
     const metaTag = headSlice.match(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/i);
     if (metaTag) {
         const contentMatch = metaTag[0].match(/content\s*=\s*["']?\s*(\d+)\s*;\s*url\s*=\s*['"]?([^"'>\s]+)/i);
@@ -167,7 +168,7 @@ function extractHtmlRedirect(html, baseUrl) {
             const delaySec = parseInt(contentMatch[1], 10) || 0;
             const rawTarget = contentMatch[2].replace(/&amp;/gi, '&');
             try {
-                return { delaySec, urlObj: new URL(rawTarget, baseUrl) };
+                return { delaySec, urlObj: normalizeSameSiteHost(new URL(rawTarget, baseUrl)) };
             } catch (_) { /* ignore */ }
         }
     }
@@ -176,11 +177,173 @@ function extractHtmlRedirect(html, baseUrl) {
         const rawJsTarget = jsMatch && (jsMatch[1] || jsMatch[2]);
         if (rawJsTarget) {
             try {
-                return { delaySec: 0, urlObj: new URL(rawJsTarget.replace(/&amp;/gi, '&'), baseUrl) };
+                return { delaySec: 0, urlObj: normalizeSameSiteHost(new URL(rawJsTarget.replace(/&amp;/gi, '&'), baseUrl)) };
             } catch (_) { /* ignore */ }
         }
     }
     return null;
+}
+
+function isVoteFormEligible(form, actionUrlObj) {
+    if (!form || !actionUrlObj || !/^\/job\.php$/i.test(actionUrlObj.pathname)) return false;
+    const method = (form.getAttribute('method') || 'GET').toUpperCase();
+    if (method !== 'POST') return false;
+    return /(?:^|[?&-])action[-=]vote\b/i.test(actionUrlObj.search);
+}
+
+function isPostFormEligible(form, actionUrlObj, submitter) {
+    if (!form || !actionUrlObj || !/^\/post\.php$/i.test(actionUrlObj.pathname)) return false;
+    const method = (form.getAttribute('method') || 'GET').toUpperCase();
+    if (method !== 'POST') return false;
+    if (/(?:^|[?&-])action[-=](?:preview|del|delete)\b/i.test(actionUrlObj.search)) return false;
+    const actionField = form.querySelector ? form.querySelector('input[name="action"], select[name="action"]') : null;
+    const actionVal = actionField ? String(actionField.value || (actionField.getAttribute && actionField.getAttribute('value')) || '') : '';
+    if (/^preview$/i.test(actionVal.trim())) return false;
+    if (submitter) {
+        const sName = String(submitter.name || (submitter.getAttribute && submitter.getAttribute('name')) || '');
+        const sVal = String(submitter.value || submitter.textContent || '');
+        if (/preview/i.test(sName) || /预览/.test(sVal)) return false;
+    }
+    return true;
+}
+
+function getQuickPostForm(target) {
+    if (!target || !target.closest) return null;
+    const tag = target.tagName;
+    if (tag !== 'TEXTAREA' && tag !== 'INPUT') return null;
+    const form = target.closest('form');
+    if (!form) return null;
+    const targetAttr = (form.getAttribute('target') || '').toLowerCase();
+    if (targetAttr && targetAttr !== '_self') return null;
+    const rawAction = form.getAttribute('action') || '';
+    if (!rawAction) return null;
+    let actionUrlObj = null;
+    try { actionUrlObj = normalizeSameSiteHost(new URL(rawAction, window.location.href)); } catch (_) { return null; }
+    if (actionUrlObj.origin !== window.location.origin) return null;
+    if (!isPostFormEligible(form, actionUrlObj, null)) return null;
+    const keyAttr = (target.getAttribute && (target.getAttribute('onkeydown') || target.getAttribute('onkeypress'))) || '';
+    const isNamedPostForm = (form.getAttribute('name') || '').toUpperCase() === 'FORM';
+    const hasContentArea = Boolean(form.querySelector && form.querySelector('textarea[name="atc_content"]'));
+    return (/quickpost/i.test(keyAttr) || isNamedPostForm || hasContentArea) ? form : null;
+}
+
+function cleanPostMessageText(raw) {
+    if (!raw) return '';
+    return String(raw)
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;/gi, "'")
+        .replace(/\s+/g, ' ')
+        .replace(/如果您的浏览器没有自动跳转.*$/i, '')
+        .replace(/点击(?:这里)?(?:返回|进入).*$/i, '')
+        .replace(/返回上一页\s*$/i, '')
+        .trim();
+}
+
+function extractPostMessageText(html) {
+    if (!html) return '';
+    try {
+        if (typeof DOMParser === 'function') {
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            const node = doc && doc.querySelector &&
+                (doc.querySelector('#main .t .f_one center') || doc.querySelector('#main .f_one center') || doc.querySelector('.f_one center'));
+            if (node && node.textContent) {
+                const txt = cleanPostMessageText(node.textContent);
+                if (txt) return txt;
+            }
+        }
+    } catch (_) { /* fallback to regex */ }
+
+    const stripTags = (s) => s
+        .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+        .replace(/<(input|button)\b[^>]*>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ');
+    const centerMatch = html.match(/<center\b[^>]*>([\s\S]*?)<\/center>/i);
+    if (centerMatch) {
+        const txt = cleanPostMessageText(stripTags(centerMatch[1]));
+        if (txt) return txt;
+    }
+    const fOneMatch = html.match(/class\s*=\s*["'][^"']*\bf_one\b[^"']*["'][^>]*>([\s\S]*?)<\/t[dh]>/i);
+    if (fOneMatch) {
+        const txt = cleanPostMessageText(stripTags(fOneMatch[1]));
+        if (txt) return txt;
+    }
+    return '';
+}
+
+function extractPostResponseInfo(html, baseUrl) {
+    const message = extractPostMessageText(html);
+    const isEligibleTarget = (u) => Boolean(u && isTurboEligibleUrl(u) && !/^\/post\.php$/i.test(u.pathname));
+
+    let redirUrlObj = null;
+    const headRedir = extractHtmlRedirect(html, baseUrl);
+    if (headRedir && isEligibleTarget(headRedir.urlObj)) {
+        redirUrlObj = headRedir.urlObj;
+    }
+    if (!redirUrlObj && html) {
+        const scriptRe = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+        let sm;
+        while ((sm = scriptRe.exec(html))) {
+            const body = sm[1] || '';
+            if (body.length > 1000) continue;
+            const jm = body.match(/(?:window\.|document\.)?location(?:\.href)?\s*=\s*['"]([^'"]+)['"]|location\.replace\(\s*['"]([^'"]+)['"]\s*\)/i);
+            const raw = jm && (jm[1] || jm[2]);
+            if (!raw || /^(?:javascript:|#)/i.test(raw)) continue;
+            try {
+                const u = normalizeSameSiteHost(new URL(raw.replace(/&amp;/gi, '&'), baseUrl));
+                if (isEligibleTarget(u)) {
+                    redirUrlObj = u;
+                    break;
+                }
+            } catch (_) { /* ignore */ }
+        }
+    }
+
+    let fallbackLinkUrlObj = null;
+    if (!redirUrlObj && html) {
+        const linkRe = /<a\b[^>]*href\s*=\s*["']([^"']*(?:read|thread)\.php[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
+        let lm;
+        while ((lm = linkRe.exec(html))) {
+            const rawHref = lm[1].replace(/&amp;/gi, '&');
+            const label = (lm[2] || '').replace(/<[^>]+>/g, '');
+            try {
+                const u = normalizeSameSiteHost(new URL(rawHref, baseUrl));
+                if (!isEligibleTarget(u)) continue;
+                if (/没有自动跳转|点击这里|进入.*主题|返回主题|查看/.test(label)) {
+                    fallbackLinkUrlObj = u;
+                    break;
+                }
+                if (!fallbackLinkUrlObj && /^\/read\.php$/i.test(u.pathname)) {
+                    fallbackLinkUrlObj = u;
+                }
+            } catch (_) { /* ignore */ }
+        }
+    }
+
+    const isSuccessText = /发帖完毕|回复完毕|编辑完毕|操作完成|发表成功|回复成功|发布成功|修改成功|投票成功|感谢您参与投票|点击进入主题|进入刚才发表的主题/.test(html || '');
+    const needsModeration = /需要.{0,8}审核|等待.{0,8}审核|进入审核|审核后.{0,6}显示/.test(message || html || '');
+    const hasHistoryBack = /history\.(?:go\(\s*-1\s*\)|back\(\s*\))|返回上一页/i.test(html || '');
+    const hasErrorText = /失败|错误|不能|不足|无权|没有权限|锁定|禁止|限制|灌水|验证码|违禁|敏感词|为空|超过|少于|请勿重复|未登录|还没有登录|不存在/.test(message);
+
+    const targetUrlObj = redirUrlObj || ((isSuccessText && !hasHistoryBack) ? fallbackLinkUrlObj : null);
+    if (targetUrlObj && (isSuccessText || needsModeration || (!hasHistoryBack && !hasErrorText))) {
+        return {
+            ok: true,
+            targetUrl: targetUrlObj.href,
+            needsModeration,
+            message
+        };
+    }
+
+    return {
+        ok: false,
+        targetUrl: '',
+        needsModeration: false,
+        message: message || '提交未成功，请检查填写内容后重试。'
+    };
 }
 
 function serializeFormParams(form, submitter) {

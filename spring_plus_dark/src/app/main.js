@@ -102,6 +102,7 @@ const appActions = {
     }
 };
 
+const noticeComp = createTurboNoticeComponent();
 boardAnnComp = createBoardAnnouncementComponent({
     store: appStore,
     onCollapseChange: () => darkTheme.applyCollapseRootState(appStore.getRoute())
@@ -119,10 +120,12 @@ uiManager = createUiManager({
     theme: darkTheme,
     components: [
         createProgressBarComponent(),
+        noticeComp,
         boardAnnComp,
         pinnedComp,
         createModeratorColumnsComponent({ store: appStore }),
         createPageEnhancersComponent(),
+        createWordCountComponent({ onNotice: (payload) => noticeComp.onNotice(payload) }),
         createBrokenImagesComponent({ store: appStore }),
         createLateBootHintComponent({ store: appStore }),
         createFabComponent({ store: appStore, actions: appActions }),

@@ -51,10 +51,12 @@
 | `src/ui/themes/dark/css_compiler.js` | 站点 `<style>`/`<link>` 规则级自动暗化编译器（输出 `:where(...)` 到 `#sp-dark-auto-css`）；按样式表缓存编译结果（`compiledSheetCache`，上限 40），输出未变时不重写 `textContent` |
 | `src/ui/themes/dark/theme.js` | `createDarkTheme({ store })`：实现 Theme 契约（0ms 根属性、主样式单次挂载、CSSOM 重编、内联色扫描、同源 `iframe` 暗化）；切页时 `ctx.stylesChanged === false` 且样式表数量不变则跳过重编，内联色扫描用 `WeakSet` 跳过已适配节点 |
 | `src/ui/components/progress_bar.js` | 顶部加载进度条组件（消费 Turbo `onProgress`，切页保活） |
+| `src/ui/components/turbo_notice.js` | 顶部轻提示条组件（消费 Turbo `onNotice`，展示发帖/回复报错保留草稿提示与待审核提示） |
 | `src/ui/components/board_announcement.js` | 版块公告折叠组件（`routes: ['thread']`） |
 | `src/ui/components/pinned_threads.js` | 版块置顶帖折叠组件（`routes: ['thread']`） |
 | `src/ui/components/moderator_columns.js` | 空版主列自适应折叠与浅色还原组件 |
-| `src/ui/components/page_enhancers.js` | 搜索页、发帖页（标题行与工具栏分行线）、友链胶囊等页面结构增强组件 |
+| `src/ui/components/page_enhancers.js` | 搜索页、发帖页（标题行与工具栏分行线）、投票卡片（`.tt2` 整行可点与现代进度条/百分比）、友链胶囊等页面结构增强组件 |
+| `src/ui/components/word_count.js` | 发帖/回复/短消息实时字数统计与「字数检查」增强组件（拦截原生 `alert()` 改用轻提示卡，精准统计 PHPWind CRLF+转义后 UTF-8 字节数，兼容 WindCode 与所见即所得 iframe，并在标题栏旁实时预警） |
 | `src/ui/components/broken_images.js` | 失效图片重试卡片与破损头像 SVG 兜底组件 |
 | `src/ui/components/late_boot_hint.js` | 冷启动 / 刷新注入偏晚自检提示组件（仅 `navigate`/`reload` 连续 3 次偏晚时弹出 `UserScripts API Dynamic` 图示指引，切到真 `document-start` 后自动清零） |
 | `src/ui/components/fab.js` | 右下角悬浮按钮组件（声明 `getPersistentNodes` 切页保活） |
@@ -79,6 +81,7 @@
 - `isOwnedStyle(styleEl)`：声明 UI 自有 `<style>`（或直接给 `<style>` 加 `data-sp-ui-style="1"`），Turbo 切页时绝不清理。
 - `getPersistentNodes()`：返回需在 `document.body.replaceChildren` 中保活的常驻 DOM 节点数组（悬浮球、进度条、自定义侧栏/顶栏等）。
 - `onProgress(pct)`：接收加载进度（`0 / 35 / 70 / 85 / 90 / 100`）；`100` 在新内容上屏时即发出，脚本重放（如首页 widget）在其后继续。
+- `onNotice(payload)`：接收 Turbo 操作提示（`{ level, title, message, form, action }`）；插件返回 `true` 接管展示，未处理时回落到 `window.alert`。
 - `onBeforeSwap(ctx)`：替换 DOM 前卸载旧页组件、关闭浮层。
 - `onRouteChange(ctx)`：路由已更新、`<body>` 尚未替换前同步更新 `<html>` 属性/主题 token（0ms 无闪）。
 - `onHeadStylesSynced(ctx)`：`<head>` 与 `<body>` 内嵌站点样式同步完毕后触发（用于重编或接管样式）。`ctx.stylesChanged === false` 表示站点样式与上一页完全相同（`<style>` 节点原样保留），UI 可跳过重编。
@@ -98,6 +101,7 @@
   bootStart(ctx) {},           // document-start 首帧初始化
   getPersistentNodes(ctx) {},  // 切页保活节点
   onProgress(pct, ctx) {},     // 响应 Turbo 进度
+  onNotice(payload, ctx) {},   // 响应 Turbo 操作提示（返回 true 接管展示）
   transform(ctx) {},           // 上屏前内存 DOM 预处理
   mount(ctx) {},               // 路由匹配时挂载交互
   afterHydrate(ctx) {},        // PHPWind 脚本重放后处理
@@ -137,12 +141,12 @@
 6. **Turbo URL 过滤与 PHPWind 运行时恢复**：
    - `u.php` 只读标签页使用 `action-post` / `action-reply` / `action-favor`，切勿在全局黑名单屏蔽 `post|reply|favor`；`job.php` 走白名单 `TURBO_JOB_ALLOWED_RE`。
    - `read.php` 上下主题走 `job.php?action-previous-...`，支持 302 与 `<meta refresh>` 链式跟随（上限 2 跳）；购买按钮 `buytopic` 在捕获阶段拦截并原地保留 `scrollY` 解锁。
-   - **PHPWind 全局单例重挂**：`resetRuntimeState()` 必须在替换 `<body>` 后将 `window.read.menu` 清空隐藏并**插回 `document.body.firstChild`**（否则 `post.js` `getObj('showface')` 会命中隐藏 `#menu_face`），同时置空 `ajax.request = null`、`ajax.last = 0`、清理 `WYSIWYD`/`editor` 并重置 `newAtt.aid = 0`、`color_picker_div = false`。
-   - `post.php` GET 页已纳入 Turbo（排除 `step=2`、`action=del`，表单原生提交）；`PAGE_REPLAY_SCRIPT_RE` 确保 `wind_c_editor.js` 每次进入 `post.php` 从缓存重跑，离开到 `read.php` 时不污染快速发帖。
+   - **PHPWind 全局单例重挂**：`resetRuntimeState()` 必须在替换 `<body>` 后将 `window.read.menu` 清空隐藏并**插回 `document.body.firstChild`**（否则 `post.js` `getObj('showface')` 会命中隐藏 `#menu_face`），同时置空 `ajax.request = null`、`ajax.last = 0`、清理 `WYSIWYD`/`editor` 并重置 `newAtt.aid = 0`、`color_picker_div = false`、`cnt = 0`。
+   - `post.php` GET 页与 POST 发帖/回复/编辑表单均已纳入 Turbo（排除 `action=preview`/`del` 与 `target="_blank"`）：在气泡阶段承接原生 `onsubmit="return checkpost(document.FORM);"`（保障 WYSIWYG 同步与前端校验），捕获阶段将 `Ctrl+Enter`/`Alt+S` 转由 `requestSubmit` 防止 `quickpost` 直调 `form.submit()` 绕过；提交后类似 `buytopic` 跳过 2 秒中转页并无白闪刷新目标页（`post.php` 发帖与 `read.php` 尾页回复走 `replaceState`，`read.php` 跨页回复走 `pushState`）；若服务端返回校验/灌水/验证码错误则**原地保留用户输入草稿**、恢复按钮与 `multipart/form-data`、通过 `resetPostSubmitGuard()` 归零主世界 `cnt` 并弹出轻提示（验证码错误自动刷新 `ck.php`）；需审核时切页并弹待审核提示；网络异常不自动重放 `form.submit()` 以免重复发帖或丢稿。`PAGE_REPLAY_SCRIPT_RE` 确保 `wind_c_editor.js` 每次进入 `post.php` 从缓存重跑，离开到 `read.php` 时不污染快速发帖。
    - **渐进上屏（`createPreviewer`）**：`cache.fetchPageHtml` 流式读取响应体并在 Promise 上挂 `progress`；`index/thread/read/search` 与只读的 `u.php` 页（表单页 profile/message/post 不预览，防止预览期间的输入被冲掉）在响应头到达 `PREVIEW_DELAY_MS`（100ms）后仍未下载完、且 `#main` 之后已到达 ≥ `PREVIEW_MIN_MAIN_CHARS` 字符时，再等 `PREVIEW_GRACE_MS`（40ms，数据常成批到达，期间下载完成就跳过预览）后，先用截至最后一个 `>` 的部分 HTML 预览上屏一次（推入历史、进度停在 90），下载完成后最终替换（不再推历史；预览期间用户滚动过则保留位置）。meta refresh 跳转页不预览。控制台 `localStorage.spTurboStream = '0'` 可关闭以对比。下载过程中 `warmScriptsWhileStreaming()` 按已到达的 HTML 增量预热 body 内同源脚本（首页 widget 不必等整页下完才开始请求）。
    - **脚本重放可被作废**：`swapDocumentFromHtml` 在替换 DOM 前调用 `runtime.cancelHydration()`，仍在等网络的旧页重放不会在新页执行、也不会清理新页的 `data-sp-script-slot`。body 内动态脚本（首页 widget 的 `.php`）按 30s 缓存，悬停预取到 HTML 后由 `warmPageScripts()` 提前拉取。
    - **悬停预取**：`pointerenter` 65ms 后预取，同时最多 `HOVER_PREFETCH_MAX_INFLIGHT`（2）个在途；`pointerdown` 点击在即不受限。**`message.php` 不做悬停预取**（`HOVER_PREFETCH_UNSAFE_RE`）：打开即把短消息标记为已读，悬停误触会产生副作用；新增有副作用的 GET 页时同样加进该正则。
-   - `search.php` 搜索表单在 `submit` 阶段由 `submitSearchForm()` 接管（支持 `GET`/`POST`）；其他表单一律原生放行并清空预加载缓存。
+   - `search.php` 搜索表单、`post.php` 发帖/回复/编辑表单与 `job.php?action=vote` 投票表单在 `submit` 阶段分别由 `submitSearchForm()` / `submitPostForm()` / `submitVoteForm()` 接管；其他表单一律原生放行并清空预加载缓存。
 7. **样式权重顺序注意点**：
    - `buildMainCss()` 拼接顺序为 `base -> pages -> components`，因此 `components.js` 中基础 `input` 必须使用 `:where(:not(...))` 降低权重，且 `.input` 必须排除 `[data-sp-title-wrap="1"]`，避免覆盖 `pages.js` 中 `post.php` 标题输入框与 `:focus` 样式。
 8. **性能实测与调试（`[SP perf]`）**：
@@ -176,7 +180,7 @@
 
 运行 `node spring_plus_dark/build.js && node spring_plus_dark/test/run.js`，覆盖 **8 组独立套件**：
 
-1. **Suite 1 — 静态性能与四层构建审计**：校验双域名 `@match`、`@early-start`、`@sandbox DOM`、四层模块标识、权重护栏、零违禁 API 与产物体积上限（295KB）。
+1. **Suite 1 — 静态性能与四层构建审计**：校验双域名 `@match`、`@early-start`、`@sandbox DOM`、四层模块标识、权重护栏、零违禁 API 与产物体积上限（375KB）。
 2. **Suite 2 — 3,000+ 节点性能基准与空版主列折叠**。
 3. **Suite 3 — 公告/置顶自动收起、设置面板、6 项精简菜单与第 2 页回归**。
 4. **Suite 4 — CSSOM 自动暗化编译器与布局识别**。

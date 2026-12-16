@@ -9,6 +9,7 @@ const FAB_ID = 'sp-dark-fab';
 const PROGRESS_ID = 'sp-turbo-progress';
 const SETTINGS_MODAL_ID = 'sp-dark-settings-mask';
 const LATE_HINT_ID = 'sp-dark-late-hint';
+const NOTICE_ID = 'sp-turbo-notice';
 const LATE_HINT_THRESHOLD = 3;
 const LATE_HINT_IMG_URL = 'https://raw.githubusercontent.com/hunmeng/tampermonkey_ad/main/spring_plus_dark/docs/dynamic_api.png';
 const INLINE_SELECTOR = '[style*="color"],[style*="COLOR"],[style*="background"],[style*="BACKGROUND"],font[color]';

@@ -44,6 +44,18 @@ function createTurboEngine(options) {
         }
     }
 
+    function emitNotice(payload) {
+        let handled = false;
+        for (let i = 0; i < plugins.length; i++) {
+            const fn = plugins[i].onNotice;
+            if (typeof fn === 'function' && fn(payload) === true) handled = true;
+        }
+        if (!handled && payload && payload.message && typeof window.alert === 'function') {
+            try { window.alert(payload.message); } catch (_) { /* ignore */ }
+        }
+        return handled;
+    }
+
     function collectPersistentNodes() {
         const out = [];
         for (let i = 0; i < plugins.length; i++) {
@@ -549,6 +561,339 @@ function createTurboEngine(options) {
         }
     }
 
+    function findPostSubmitButton(form, submitter) {
+        if (submitter && (submitter.tagName === 'INPUT' || submitter.tagName === 'BUTTON')) return submitter;
+        if (!form || !form.querySelector) return null;
+        return form.querySelector('input[type="submit"][name="Submit"], button[type="submit"][name="Submit"]') ||
+            form.querySelector('input[type="submit"], button[type="submit"]');
+    }
+
+    function getPostActionKind(form, actionUrlObj) {
+        const actionEl = form && form.querySelector ? form.querySelector('input[name="action"], select[name="action"]') : null;
+        let act = actionEl ? String(actionEl.value || (actionEl.getAttribute && actionEl.getAttribute('value')) || '') : '';
+        if (!act && actionUrlObj && actionUrlObj.search) {
+            const m = actionUrlObj.search.match(/(?:^|[?&-])action[-=]([a-z]+)/i);
+            if (m) act = m[1];
+        }
+        return act.toLowerCase();
+    }
+
+    function getPostActionLabels(kind) {
+        if (kind === 'new') return { pending: '发帖中...', failTitle: '发帖失败' };
+        if (kind === 'reply' || kind === 'quote') return { pending: '回复中...', failTitle: '回复失败' };
+        if (kind === 'modify') return { pending: '保存中...', failTitle: '编辑失败' };
+        return { pending: '提交中...', failTitle: '提交失败' };
+    }
+
+    function isOnLastThreadPage() {
+        try {
+            const pager = document.querySelector && document.querySelector('.pages .pagesone');
+            if (!pager) return true;
+            const m = (pager.textContent || '').match(/Pages:\s*(\d+)\s*\/\s*(\d+)/i);
+            return !m || m[1] === m[2];
+        } catch (_) {
+            return true;
+        }
+    }
+
+    function extractTidFromUrl(urlStr) {
+        const m = String(urlStr || '').match(/[?&-]tid[-=](\d+)/i);
+        return m ? m[1] : '';
+    }
+
+    function shouldPushHistoryAfterPost(prevRoute, targetUrlObj) {
+        if (!prevRoute || prevRoute.name === 'post') return false;
+        if (prevRoute.name === 'read' && targetUrlObj && /^\/read\.php$/i.test(targetUrlObj.pathname)) {
+            const curTid = extractTidFromUrl(prevRoute.url);
+            const nextTid = extractTidFromUrl(targetUrlObj.href);
+            if (curTid && nextTid && curTid === nextTid && isOnLastThreadPage()) return false;
+        }
+        return true;
+    }
+
+    async function submitPostForm(form, actionUrlObj, submitter) {
+        if (!form || form.getAttribute('data-sp-submitting') === '1') return;
+
+        const kind = getPostActionKind(form, actionUrlObj);
+        const labels = getPostActionLabels(kind);
+        const btn = findPostSubmitButton(form, submitter);
+        const isInputBtn = Boolean(btn && btn.tagName === 'INPUT');
+        const origLabel = btn ? (isInputBtn ? btn.value : btn.textContent) : '';
+        const hasFileInput = Boolean(form.querySelector && form.querySelector('input[type="file"]'));
+        const origEnctype = (form.getAttribute && form.getAttribute('enctype')) || (hasFileInput ? 'multipart/form-data' : '');
+
+        // 先序列化表单，再修改按钮文案，避免将「回复中...」写入 POST 字段
+        let body = null;
+        let headers = undefined;
+        if (typeof FormData === 'function') {
+            try {
+                const fd = new FormData(form);
+                if (btn && btn.name && !fd.has(btn.name)) {
+                    fd.append(btn.name, origLabel || '');
+                }
+                body = fd;
+            } catch (_) { /* non-native mock form falls back to URLSearchParams */ }
+        }
+        if (!body) {
+            body = serializeFormParams(form, btn).toString();
+            headers = { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' };
+        }
+
+        form.setAttribute('data-sp-submitting', '1');
+        if (btn) {
+            btn.disabled = true;
+            if (isInputBtn) btn.value = labels.pending;
+            else btn.textContent = labels.pending;
+        }
+
+        clearTimeout(metaRefreshTimer);
+        metaRefreshTimer = null;
+        if (activeNavController) {
+            try { activeNavController.abort(); } catch (_) { /* ignore */ }
+        }
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        activeNavController = controller;
+        emitHook('onProgress', 35);
+
+        const savedScrollY = window.scrollY || 0;
+        const unlockForm = () => {
+            form.removeAttribute('data-sp-submitting');
+            if (btn) {
+                btn.disabled = false;
+                if (isInputBtn) btn.value = origLabel;
+                else btn.textContent = origLabel;
+            }
+            if (origEnctype || hasFileInput) {
+                const enc = hasFileInput ? 'multipart/form-data' : origEnctype;
+                try { form.enctype = enc; } catch (_) { /* ignore */ }
+                try { form.encoding = enc; } catch (_) { /* ignore */ }
+            }
+            runtime.resetPostSubmitGuard();
+        };
+
+        try {
+            const fetchInit = {
+                method: 'POST',
+                credentials: 'same-origin',
+                body,
+                signal: controller ? controller.signal : undefined
+            };
+            if (headers) fetchInit.headers = headers;
+            const resp = await fetch(actionUrlObj.href, fetchInit);
+            if (activeNavController !== controller) {
+                unlockForm();
+                return;
+            }
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const ct = resp.headers.get('content-type') || '';
+            if (ct && !/text\/html|application\/xhtml/i.test(ct)) throw new Error('Non-HTML');
+            const respUrlObj = normalizeSameSiteHost(new URL(resp.url || actionUrlObj.href, window.location.href));
+            const buf = await resp.arrayBuffer();
+            const postHtml = decodeHtmlBuffer(buf, ct);
+            if (activeNavController !== controller) {
+                unlockForm();
+                return;
+            }
+
+            const hasForumShell = /id\s*=\s*["']?(?:wrapA|main)["']?/i.test(postHtml);
+            if (!/^\/post\.php$/i.test(respUrlObj.pathname)) {
+                if (isTurboEligibleUrl(respUrlObj) && hasForumShell) {
+                    cache.clear();
+                    emitHook('onProgress', 90);
+                    const usePush = shouldPushHistoryAfterPost(route, respUrlObj);
+                    const keepScroll = (!usePush && route.name === 'read' && !respUrlObj.hash) ? savedScrollY : null;
+                    if (!usePush) {
+                        try { window.history.replaceState({ spTurbo: true, scrollY: keepScroll || 0 }, '', respUrlObj.href); } catch (_) { /* ignore */ }
+                    }
+                    await swapDocumentFromHtml(postHtml, respUrlObj.href, usePush, keepScroll);
+                    return;
+                }
+                unlockForm();
+                emitHook('onProgress', 0);
+                emitNotice({
+                    level: 'error',
+                    title: labels.failTitle,
+                    message: /login\.php/i.test(respUrlObj.pathname)
+                        ? '登录状态已失效，草稿已保留，请重新登录后再提交。'
+                        : '页面发生了异常跳转，草稿已保留，请检查后重试。',
+                    form,
+                    action: kind
+                });
+                return;
+            }
+
+            const info = extractPostResponseInfo(postHtml, respUrlObj.href);
+            if (!info.ok) {
+                unlockForm();
+                emitHook('onProgress', 0);
+                if (/验证码/.test(info.message || '') && form.querySelectorAll) {
+                    const ckImgs = form.querySelectorAll('img[src*="ck.php"]');
+                    for (let i = 0; i < ckImgs.length; i++) {
+                        try {
+                            const u = new URL(ckImgs[i].getAttribute('src'), window.location.href);
+                            u.searchParams.set('nowtime', String(Date.now()));
+                            ckImgs[i].src = u.href;
+                        } catch (_) { /* ignore */ }
+                    }
+                }
+                emitNotice({
+                    level: 'error',
+                    title: labels.failTitle,
+                    message: info.message,
+                    form,
+                    action: kind
+                });
+                return;
+            }
+
+            cache.clear();
+            emitHook('onProgress', 70);
+            const targetUrlObj = new URL(info.targetUrl, window.location.href);
+            const usePush = shouldPushHistoryAfterPost(route, targetUrlObj);
+            const freshEntry = await cache.fetchPageHtml(targetUrlObj.href, controller ? controller.signal : undefined, true);
+            if (activeNavController !== controller) {
+                unlockForm();
+                return;
+            }
+            emitHook('onProgress', 90);
+            const keepScroll = (!usePush && route.name === 'read' && !targetUrlObj.hash) ? savedScrollY : null;
+            if (!usePush) {
+                try {
+                    window.history.replaceState({ spTurbo: true, scrollY: keepScroll || 0 }, '', freshEntry.finalUrl);
+                } catch (_) { /* ignore */ }
+            }
+            await swapDocumentFromHtml(freshEntry.html, freshEntry.finalUrl, usePush, keepScroll);
+            if (info.needsModeration) {
+                emitNotice({
+                    level: 'info',
+                    title: '已提交待审核',
+                    message: info.message || '帖子已提交，需管理员审核后显示。',
+                    action: kind
+                });
+            }
+        } catch (err) {
+            if (err && err.name === 'AbortError') {
+                unlockForm();
+                return;
+            }
+            unlockForm();
+            emitHook('onProgress', 0);
+            emitNotice({
+                level: 'error',
+                title: labels.failTitle,
+                message: '提交请求失败（网络或服务器异常），已保留您输入的内容，请稍后重试。',
+                form,
+                action: kind
+            });
+        } finally {
+            if (activeNavController === controller) activeNavController = null;
+        }
+    }
+
+    async function submitVoteForm(form, actionUrlObj, submitter) {
+        if (!form || form.getAttribute('data-sp-submitting') === '1') return;
+        const voteInputs = form.querySelectorAll ? form.querySelectorAll('input[name^="voteid"]') : [];
+        if (voteInputs.length) {
+            let anyChecked = false;
+            for (let i = 0; i < voteInputs.length; i++) {
+                if (voteInputs[i].checked) { anyChecked = true; break; }
+            }
+            if (!anyChecked) {
+                emitNotice({
+                    level: 'error',
+                    title: '请选择投票选项',
+                    message: '请先勾选至少一个选项后再提交投票。',
+                    form,
+                    action: 'vote'
+                });
+                return;
+            }
+        }
+
+        const btn = findPostSubmitButton(form, submitter);
+        const isInputBtn = Boolean(btn && btn.tagName === 'INPUT');
+        const origLabel = btn ? (isInputBtn ? btn.value : btn.textContent) : '';
+        const params = serializeFormParams(form, btn);
+
+        form.setAttribute('data-sp-submitting', '1');
+        if (btn) {
+            btn.disabled = true;
+            if (isInputBtn) btn.value = '投票中...';
+            else btn.textContent = '投票中...';
+        }
+
+        clearTimeout(metaRefreshTimer);
+        metaRefreshTimer = null;
+        if (activeNavController) {
+            try { activeNavController.abort(); } catch (_) { /* ignore */ }
+        }
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        activeNavController = controller;
+        emitHook('onProgress', 35);
+
+        const savedScrollY = window.scrollY || 0;
+        const unlockVote = () => {
+            form.removeAttribute('data-sp-submitting');
+            if (btn) {
+                btn.disabled = false;
+                if (isInputBtn) btn.value = origLabel;
+                else btn.textContent = origLabel;
+            }
+        };
+
+        try {
+            const resp = await fetch(actionUrlObj.href, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+                body: params.toString(),
+                signal: controller ? controller.signal : undefined
+            });
+            if (activeNavController !== controller) { unlockVote(); return; }
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const ct = resp.headers.get('content-type') || '';
+            if (ct && !/text\/html|application\/xhtml/i.test(ct)) throw new Error('Non-HTML');
+            const respUrlObj = normalizeSameSiteHost(new URL(resp.url || actionUrlObj.href, window.location.href));
+            const voteHtml = decodeHtmlBuffer(await resp.arrayBuffer(), ct);
+            if (activeNavController !== controller) { unlockVote(); return; }
+
+            const hasForumShell = /id\s*=\s*["']?(?:wrapA|main)["']?/i.test(voteHtml);
+            if (!/^\/job\.php$/i.test(respUrlObj.pathname) && isTurboEligibleUrl(respUrlObj) && hasForumShell) {
+                cache.clear();
+                emitHook('onProgress', 90);
+                try { window.history.replaceState({ spTurbo: true, scrollY: savedScrollY }, '', respUrlObj.href); } catch (_) { /* ignore */ }
+                await swapDocumentFromHtml(voteHtml, respUrlObj.href, false, savedScrollY);
+                emitNotice({ level: 'success', title: '投票成功', message: '已提交您的投票并更新结果。', action: 'vote' });
+                return;
+            }
+
+            const info = extractPostResponseInfo(voteHtml, respUrlObj.href);
+            if (!info.ok) {
+                unlockVote();
+                emitHook('onProgress', 0);
+                emitNotice({ level: 'error', title: '投票失败', message: info.message, form, action: 'vote' });
+                return;
+            }
+
+            cache.clear();
+            emitHook('onProgress', 70);
+            const targetUrl = info.targetUrl || route.url;
+            const freshEntry = await cache.fetchPageHtml(targetUrl, controller ? controller.signal : undefined, true);
+            if (activeNavController !== controller) { unlockVote(); return; }
+            emitHook('onProgress', 90);
+            try { window.history.replaceState({ spTurbo: true, scrollY: savedScrollY }, '', freshEntry.finalUrl); } catch (_) { /* ignore */ }
+            await swapDocumentFromHtml(freshEntry.html, freshEntry.finalUrl, false, savedScrollY);
+            emitNotice({ level: 'success', title: '投票成功', message: '已提交您的投票并更新结果。', action: 'vote' });
+        } catch (err) {
+            unlockVote();
+            if (err && err.name === 'AbortError') return;
+            emitHook('onProgress', 0);
+            emitNotice({ level: 'error', title: '投票失败', message: '投票请求失败，请稍后重试。', form, action: 'vote' });
+        } finally {
+            if (activeNavController === controller) activeNavController = null;
+        }
+    }
+
     // isHover：悬停猜测，受并发上限约束；pointerdown 点击在即，不受限
     function prefetch(urlStr, isHover) {
         if (!urlStr || urlStr === route.url || cache.has(urlStr) || cache.isInflight(urlStr)) return;
@@ -633,10 +978,33 @@ function createTurboEngine(options) {
         }, false);
 
         // 2b. 分页「Go」输入框回车（站点内联 location= 跳转会整页白闪）-> 捕获阶段改走 Turbo
+        // 2c. 发帖/快速回复 Ctrl+Enter / Alt+S（站点 quickpost 会直调 form.submit() 绕过 submit 事件）-> 捕获阶段走 requestSubmit + Turbo
         document.addEventListener('keydown', (e) => {
-            if (!isEnabled() || e.defaultPrevented) return;
-            if (!(e.key === 'Enter' || e.keyCode === 13) || e.isComposing) return;
-            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            if (!isEnabled() || e.defaultPrevented || e.isComposing) return;
+            const isEnter = e.key === 'Enter' || e.keyCode === 13;
+            const isAltS = e.altKey && !e.ctrlKey && !e.metaKey && ((e.key || '').toLowerCase() === 's' || e.keyCode === 83);
+            const isQuickSubmitKey = (((e.ctrlKey || e.metaKey) && isEnter && !e.altKey && !e.shiftKey) || isAltS);
+            if (isQuickSubmitKey) {
+                const postForm = getQuickPostForm(e.target);
+                if (postForm) {
+                    e.preventDefault();
+                    if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+                    else if (typeof e.stopPropagation === 'function') e.stopPropagation();
+                    if (postForm.getAttribute('data-sp-submitting') === '1') return;
+                    const submitBtn = findPostSubmitButton(postForm, null);
+                    if (typeof postForm.requestSubmit === 'function') {
+                        if (submitBtn && !submitBtn.disabled && (submitBtn.type === 'submit' || submitBtn.tagName === 'BUTTON')) {
+                            postForm.requestSubmit(submitBtn);
+                        } else {
+                            postForm.requestSubmit();
+                        }
+                    } else if (typeof postForm.dispatchEvent === 'function' && typeof Event === 'function') {
+                        postForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+                    }
+                    return;
+                }
+            }
+            if (!isEnter || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
             const urlObj = getPageJumpTurboUrl(e.target);
             if (!urlObj) return;
             e.preventDefault();
@@ -646,21 +1014,32 @@ function createTurboEngine(options) {
             navigate(urlObj.href, { pushHistory: true, restoreScrollY: null });
         }, true);
 
-        // 3. 表单提交清空预取缓存；search.php 走 Turbo 无闪提交
+        // 3. 表单提交清空预取缓存；search.php 与 post.php（发帖/回复/编辑）走 Turbo 无闪提交
         document.addEventListener('submit', (e) => {
             cache.clear();
-            if (!isEnabled() || e.defaultPrevented) return;
+            if (!isEnabled() || e.defaultPrevented || typeof fetch !== 'function') return;
             const form = e.target;
             if (!form || form.tagName !== 'FORM') return;
             const targetAttr = (form.getAttribute('target') || '').toLowerCase();
             if (targetAttr && targetAttr !== '_self') return;
             const rawAction = form.getAttribute('action') || window.location.href;
             let actionUrlObj = null;
-            try { actionUrlObj = new URL(rawAction, window.location.href); } catch (_) { return; }
+            try { actionUrlObj = normalizeSameSiteHost(new URL(rawAction, window.location.href)); } catch (_) { return; }
             if (actionUrlObj.origin !== window.location.origin) return;
-            if (!/^\/search\.php$/i.test(actionUrlObj.pathname)) return;
-            e.preventDefault();
-            submitSearchForm(form, actionUrlObj, e.submitter || null);
+            if (/^\/search\.php$/i.test(actionUrlObj.pathname)) {
+                e.preventDefault();
+                submitSearchForm(form, actionUrlObj, e.submitter || null);
+                return;
+            }
+            if (isPostFormEligible(form, actionUrlObj, e.submitter || null)) {
+                e.preventDefault();
+                submitPostForm(form, actionUrlObj, e.submitter || null);
+                return;
+            }
+            if (isVoteFormEligible(form, actionUrlObj)) {
+                e.preventDefault();
+                submitVoteForm(form, actionUrlObj, e.submitter || null);
+            }
         }, false);
 
         // 4. 浏览器前进 / 后退无缝还原

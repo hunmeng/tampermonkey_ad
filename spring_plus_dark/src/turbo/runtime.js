@@ -238,6 +238,8 @@ function createPhpwindRuntime() {
                 if (typeof window.color_picker_div !== 'undefined') window.color_picker_div = false;
                 if (typeof window.WYSIWYD !== 'undefined') window.WYSIWYD = undefined;
                 if (typeof window.editor !== 'undefined') window.editor = undefined;
+                if (typeof cnt === 'number') cnt = 0;
+                if (typeof window.cnt === 'number') window.cnt = 0;
                 document.onmousemove = '';
                 document.onmouseup = '';
                 document.onclick = '';
@@ -460,11 +462,21 @@ function createPhpwindRuntime() {
         }
     }
 
+    function resetPostSubmitGuard() {
+        execMainWorldScript(`(function(){
+            try {
+                if (typeof cnt === 'number') cnt = 0;
+                if (typeof window.cnt === 'number') window.cnt = 0;
+            } catch (_) {}
+        })();`);
+    }
+
     return {
         installEarlyCompatShims,
         recordInitialResources,
         syncHeadStylesheets,
         resetRuntimeState,
+        resetPostSubmitGuard,
         extractScriptsWithSlots,
         cancelHydration,
         hydratePageScripts,

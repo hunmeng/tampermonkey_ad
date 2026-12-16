@@ -88,6 +88,16 @@ function createUiManager(options) {
                 if (typeof components[i].onProgress === 'function') components[i].onProgress(pct, ctx);
             }
         },
+        onNotice(payload) {
+            const ctx = makeCtx();
+            let handled = false;
+            for (let i = 0; i < components.length; i++) {
+                if (typeof components[i].onNotice === 'function' && components[i].onNotice(payload, ctx) === true) {
+                    handled = true;
+                }
+            }
+            return handled;
+        },
         onBeforeSwap(navCtx) {
             unmountActive(makeCtx(navCtx));
         },

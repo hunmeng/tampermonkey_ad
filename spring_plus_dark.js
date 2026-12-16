@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         南+ 深色模式
 // @namespace    http://tampermonkey.net/
-// @version      1.0.1
+// @version      1.0.2
 // @description  为 spring-plus.net Spring-Plus / south-plus.net South-Plus（南+ Pu!mdHd colorImagination 主题）打造的极致流畅、零白闪全站深色模式：内置悬停预加载 + 无刷新无缝切页（彻底根治跨页白屏闪烁并大幅提速）、极简高性能 CSS 引擎（零 GPU 滤镜/零 :has()/零流式监听卡顿）、规则级自动暗化全站子页（u.php/设置/消息/搜索）、首帧原生 CSS 替换全部白底图标、宽屏自适应、现代胶囊分页、空版主列折叠、失效图片兜底与板块公告/置顶帖自动收起及本地记忆。
 // @author       hunmeng
 // @github       https://github.com/hunmeng/tampermonkey_ad
@@ -378,7 +378,8 @@
 
     function extractHtmlRedirect(html, baseUrl) {
         if (!html) return null;
-        const headSlice = html.slice(0, 4096);
+        const headEnd = html.search(/<\/head>/i);
+        const headSlice = html.slice(0, headEnd > 0 ? Math.min(headEnd + 7, 32768) : 8192);
         const metaTag = headSlice.match(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/i);
         if (metaTag) {
             const contentMatch = metaTag[0].match(/content\s*=\s*["']?\s*(\d+)\s*;\s*url\s*=\s*['"]?([^"'>\s]+)/i);
@@ -386,7 +387,7 @@
                 const delaySec = parseInt(contentMatch[1], 10) || 0;
                 const rawTarget = contentMatch[2].replace(/&amp;/gi, '&');
                 try {
-                    return { delaySec, urlObj: new URL(rawTarget, baseUrl) };
+                    return { delaySec, urlObj: normalizeSameSiteHost(new URL(rawTarget, baseUrl)) };
                 } catch (_) { /* ignore */ }
             }
         }
@@ -395,11 +396,173 @@
             const rawJsTarget = jsMatch && (jsMatch[1] || jsMatch[2]);
             if (rawJsTarget) {
                 try {
-                    return { delaySec: 0, urlObj: new URL(rawJsTarget.replace(/&amp;/gi, '&'), baseUrl) };
+                    return { delaySec: 0, urlObj: normalizeSameSiteHost(new URL(rawJsTarget.replace(/&amp;/gi, '&'), baseUrl)) };
                 } catch (_) { /* ignore */ }
             }
         }
         return null;
+    }
+
+    function isVoteFormEligible(form, actionUrlObj) {
+        if (!form || !actionUrlObj || !/^\/job\.php$/i.test(actionUrlObj.pathname)) return false;
+        const method = (form.getAttribute('method') || 'GET').toUpperCase();
+        if (method !== 'POST') return false;
+        return /(?:^|[?&-])action[-=]vote\b/i.test(actionUrlObj.search);
+    }
+
+    function isPostFormEligible(form, actionUrlObj, submitter) {
+        if (!form || !actionUrlObj || !/^\/post\.php$/i.test(actionUrlObj.pathname)) return false;
+        const method = (form.getAttribute('method') || 'GET').toUpperCase();
+        if (method !== 'POST') return false;
+        if (/(?:^|[?&-])action[-=](?:preview|del|delete)\b/i.test(actionUrlObj.search)) return false;
+        const actionField = form.querySelector ? form.querySelector('input[name="action"], select[name="action"]') : null;
+        const actionVal = actionField ? String(actionField.value || (actionField.getAttribute && actionField.getAttribute('value')) || '') : '';
+        if (/^preview$/i.test(actionVal.trim())) return false;
+        if (submitter) {
+            const sName = String(submitter.name || (submitter.getAttribute && submitter.getAttribute('name')) || '');
+            const sVal = String(submitter.value || submitter.textContent || '');
+            if (/preview/i.test(sName) || /预览/.test(sVal)) return false;
+        }
+        return true;
+    }
+
+    function getQuickPostForm(target) {
+        if (!target || !target.closest) return null;
+        const tag = target.tagName;
+        if (tag !== 'TEXTAREA' && tag !== 'INPUT') return null;
+        const form = target.closest('form');
+        if (!form) return null;
+        const targetAttr = (form.getAttribute('target') || '').toLowerCase();
+        if (targetAttr && targetAttr !== '_self') return null;
+        const rawAction = form.getAttribute('action') || '';
+        if (!rawAction) return null;
+        let actionUrlObj = null;
+        try { actionUrlObj = normalizeSameSiteHost(new URL(rawAction, window.location.href)); } catch (_) { return null; }
+        if (actionUrlObj.origin !== window.location.origin) return null;
+        if (!isPostFormEligible(form, actionUrlObj, null)) return null;
+        const keyAttr = (target.getAttribute && (target.getAttribute('onkeydown') || target.getAttribute('onkeypress'))) || '';
+        const isNamedPostForm = (form.getAttribute('name') || '').toUpperCase() === 'FORM';
+        const hasContentArea = Boolean(form.querySelector && form.querySelector('textarea[name="atc_content"]'));
+        return (/quickpost/i.test(keyAttr) || isNamedPostForm || hasContentArea) ? form : null;
+    }
+
+    function cleanPostMessageText(raw) {
+        if (!raw) return '';
+        return String(raw)
+            .replace(/&nbsp;/gi, ' ')
+            .replace(/&amp;/gi, '&')
+            .replace(/&lt;/gi, '<')
+            .replace(/&gt;/gi, '>')
+            .replace(/&quot;/gi, '"')
+            .replace(/&#39;/gi, "'")
+            .replace(/\s+/g, ' ')
+            .replace(/如果您的浏览器没有自动跳转.*$/i, '')
+            .replace(/点击(?:这里)?(?:返回|进入).*$/i, '')
+            .replace(/返回上一页\s*$/i, '')
+            .trim();
+    }
+
+    function extractPostMessageText(html) {
+        if (!html) return '';
+        try {
+            if (typeof DOMParser === 'function') {
+                const doc = new DOMParser().parseFromString(html, 'text/html');
+                const node = doc && doc.querySelector &&
+                    (doc.querySelector('#main .t .f_one center') || doc.querySelector('#main .f_one center') || doc.querySelector('.f_one center'));
+                if (node && node.textContent) {
+                    const txt = cleanPostMessageText(node.textContent);
+                    if (txt) return txt;
+                }
+            }
+        } catch (_) { /* fallback to regex */ }
+
+        const stripTags = (s) => s
+            .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+            .replace(/<(input|button)\b[^>]*>/gi, ' ')
+            .replace(/<[^>]+>/g, ' ');
+        const centerMatch = html.match(/<center\b[^>]*>([\s\S]*?)<\/center>/i);
+        if (centerMatch) {
+            const txt = cleanPostMessageText(stripTags(centerMatch[1]));
+            if (txt) return txt;
+        }
+        const fOneMatch = html.match(/class\s*=\s*["'][^"']*\bf_one\b[^"']*["'][^>]*>([\s\S]*?)<\/t[dh]>/i);
+        if (fOneMatch) {
+            const txt = cleanPostMessageText(stripTags(fOneMatch[1]));
+            if (txt) return txt;
+        }
+        return '';
+    }
+
+    function extractPostResponseInfo(html, baseUrl) {
+        const message = extractPostMessageText(html);
+        const isEligibleTarget = (u) => Boolean(u && isTurboEligibleUrl(u) && !/^\/post\.php$/i.test(u.pathname));
+
+        let redirUrlObj = null;
+        const headRedir = extractHtmlRedirect(html, baseUrl);
+        if (headRedir && isEligibleTarget(headRedir.urlObj)) {
+            redirUrlObj = headRedir.urlObj;
+        }
+        if (!redirUrlObj && html) {
+            const scriptRe = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+            let sm;
+            while ((sm = scriptRe.exec(html))) {
+                const body = sm[1] || '';
+                if (body.length > 1000) continue;
+                const jm = body.match(/(?:window\.|document\.)?location(?:\.href)?\s*=\s*['"]([^'"]+)['"]|location\.replace\(\s*['"]([^'"]+)['"]\s*\)/i);
+                const raw = jm && (jm[1] || jm[2]);
+                if (!raw || /^(?:javascript:|#)/i.test(raw)) continue;
+                try {
+                    const u = normalizeSameSiteHost(new URL(raw.replace(/&amp;/gi, '&'), baseUrl));
+                    if (isEligibleTarget(u)) {
+                        redirUrlObj = u;
+                        break;
+                    }
+                } catch (_) { /* ignore */ }
+            }
+        }
+
+        let fallbackLinkUrlObj = null;
+        if (!redirUrlObj && html) {
+            const linkRe = /<a\b[^>]*href\s*=\s*["']([^"']*(?:read|thread)\.php[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
+            let lm;
+            while ((lm = linkRe.exec(html))) {
+                const rawHref = lm[1].replace(/&amp;/gi, '&');
+                const label = (lm[2] || '').replace(/<[^>]+>/g, '');
+                try {
+                    const u = normalizeSameSiteHost(new URL(rawHref, baseUrl));
+                    if (!isEligibleTarget(u)) continue;
+                    if (/没有自动跳转|点击这里|进入.*主题|返回主题|查看/.test(label)) {
+                        fallbackLinkUrlObj = u;
+                        break;
+                    }
+                    if (!fallbackLinkUrlObj && /^\/read\.php$/i.test(u.pathname)) {
+                        fallbackLinkUrlObj = u;
+                    }
+                } catch (_) { /* ignore */ }
+            }
+        }
+
+        const isSuccessText = /发帖完毕|回复完毕|编辑完毕|操作完成|发表成功|回复成功|发布成功|修改成功|投票成功|感谢您参与投票|点击进入主题|进入刚才发表的主题/.test(html || '');
+        const needsModeration = /需要.{0,8}审核|等待.{0,8}审核|进入审核|审核后.{0,6}显示/.test(message || html || '');
+        const hasHistoryBack = /history\.(?:go\(\s*-1\s*\)|back\(\s*\))|返回上一页/i.test(html || '');
+        const hasErrorText = /失败|错误|不能|不足|无权|没有权限|锁定|禁止|限制|灌水|验证码|违禁|敏感词|为空|超过|少于|请勿重复|未登录|还没有登录|不存在/.test(message);
+
+        const targetUrlObj = redirUrlObj || ((isSuccessText && !hasHistoryBack) ? fallbackLinkUrlObj : null);
+        if (targetUrlObj && (isSuccessText || needsModeration || (!hasHistoryBack && !hasErrorText))) {
+            return {
+                ok: true,
+                targetUrl: targetUrlObj.href,
+                needsModeration,
+                message
+            };
+        }
+
+        return {
+            ok: false,
+            targetUrl: '',
+            needsModeration: false,
+            message: message || '提交未成功，请检查填写内容后重试。'
+        };
     }
 
     function serializeFormParams(form, submitter) {
@@ -847,6 +1010,8 @@
                     if (typeof window.color_picker_div !== 'undefined') window.color_picker_div = false;
                     if (typeof window.WYSIWYD !== 'undefined') window.WYSIWYD = undefined;
                     if (typeof window.editor !== 'undefined') window.editor = undefined;
+                    if (typeof cnt === 'number') cnt = 0;
+                    if (typeof window.cnt === 'number') window.cnt = 0;
                     document.onmousemove = '';
                     document.onmouseup = '';
                     document.onclick = '';
@@ -1069,11 +1234,21 @@
             }
         }
 
+        function resetPostSubmitGuard() {
+            execMainWorldScript(`(function(){
+                try {
+                    if (typeof cnt === 'number') cnt = 0;
+                    if (typeof window.cnt === 'number') window.cnt = 0;
+                } catch (_) {}
+            })();`);
+        }
+
         return {
             installEarlyCompatShims,
             recordInitialResources,
             syncHeadStylesheets,
             resetRuntimeState,
+            resetPostSubmitGuard,
             extractScriptsWithSlots,
             cancelHydration,
             hydratePageScripts,
@@ -1128,6 +1303,18 @@
                 const fn = plugins[i][name];
                 if (typeof fn === 'function') fn(payload);
             }
+        }
+
+        function emitNotice(payload) {
+            let handled = false;
+            for (let i = 0; i < plugins.length; i++) {
+                const fn = plugins[i].onNotice;
+                if (typeof fn === 'function' && fn(payload) === true) handled = true;
+            }
+            if (!handled && payload && payload.message && typeof window.alert === 'function') {
+                try { window.alert(payload.message); } catch (_) { /* ignore */ }
+            }
+            return handled;
         }
 
         function collectPersistentNodes() {
@@ -1635,6 +1822,339 @@
             }
         }
 
+        function findPostSubmitButton(form, submitter) {
+            if (submitter && (submitter.tagName === 'INPUT' || submitter.tagName === 'BUTTON')) return submitter;
+            if (!form || !form.querySelector) return null;
+            return form.querySelector('input[type="submit"][name="Submit"], button[type="submit"][name="Submit"]') ||
+                form.querySelector('input[type="submit"], button[type="submit"]');
+        }
+
+        function getPostActionKind(form, actionUrlObj) {
+            const actionEl = form && form.querySelector ? form.querySelector('input[name="action"], select[name="action"]') : null;
+            let act = actionEl ? String(actionEl.value || (actionEl.getAttribute && actionEl.getAttribute('value')) || '') : '';
+            if (!act && actionUrlObj && actionUrlObj.search) {
+                const m = actionUrlObj.search.match(/(?:^|[?&-])action[-=]([a-z]+)/i);
+                if (m) act = m[1];
+            }
+            return act.toLowerCase();
+        }
+
+        function getPostActionLabels(kind) {
+            if (kind === 'new') return { pending: '发帖中...', failTitle: '发帖失败' };
+            if (kind === 'reply' || kind === 'quote') return { pending: '回复中...', failTitle: '回复失败' };
+            if (kind === 'modify') return { pending: '保存中...', failTitle: '编辑失败' };
+            return { pending: '提交中...', failTitle: '提交失败' };
+        }
+
+        function isOnLastThreadPage() {
+            try {
+                const pager = document.querySelector && document.querySelector('.pages .pagesone');
+                if (!pager) return true;
+                const m = (pager.textContent || '').match(/Pages:\s*(\d+)\s*\/\s*(\d+)/i);
+                return !m || m[1] === m[2];
+            } catch (_) {
+                return true;
+            }
+        }
+
+        function extractTidFromUrl(urlStr) {
+            const m = String(urlStr || '').match(/[?&-]tid[-=](\d+)/i);
+            return m ? m[1] : '';
+        }
+
+        function shouldPushHistoryAfterPost(prevRoute, targetUrlObj) {
+            if (!prevRoute || prevRoute.name === 'post') return false;
+            if (prevRoute.name === 'read' && targetUrlObj && /^\/read\.php$/i.test(targetUrlObj.pathname)) {
+                const curTid = extractTidFromUrl(prevRoute.url);
+                const nextTid = extractTidFromUrl(targetUrlObj.href);
+                if (curTid && nextTid && curTid === nextTid && isOnLastThreadPage()) return false;
+            }
+            return true;
+        }
+
+        async function submitPostForm(form, actionUrlObj, submitter) {
+            if (!form || form.getAttribute('data-sp-submitting') === '1') return;
+
+            const kind = getPostActionKind(form, actionUrlObj);
+            const labels = getPostActionLabels(kind);
+            const btn = findPostSubmitButton(form, submitter);
+            const isInputBtn = Boolean(btn && btn.tagName === 'INPUT');
+            const origLabel = btn ? (isInputBtn ? btn.value : btn.textContent) : '';
+            const hasFileInput = Boolean(form.querySelector && form.querySelector('input[type="file"]'));
+            const origEnctype = (form.getAttribute && form.getAttribute('enctype')) || (hasFileInput ? 'multipart/form-data' : '');
+
+            // 先序列化表单，再修改按钮文案，避免将「回复中...」写入 POST 字段
+            let body = null;
+            let headers = undefined;
+            if (typeof FormData === 'function') {
+                try {
+                    const fd = new FormData(form);
+                    if (btn && btn.name && !fd.has(btn.name)) {
+                        fd.append(btn.name, origLabel || '');
+                    }
+                    body = fd;
+                } catch (_) { /* non-native mock form falls back to URLSearchParams */ }
+            }
+            if (!body) {
+                body = serializeFormParams(form, btn).toString();
+                headers = { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' };
+            }
+
+            form.setAttribute('data-sp-submitting', '1');
+            if (btn) {
+                btn.disabled = true;
+                if (isInputBtn) btn.value = labels.pending;
+                else btn.textContent = labels.pending;
+            }
+
+            clearTimeout(metaRefreshTimer);
+            metaRefreshTimer = null;
+            if (activeNavController) {
+                try { activeNavController.abort(); } catch (_) { /* ignore */ }
+            }
+            const controller = typeof AbortController === 'function' ? new AbortController() : null;
+            activeNavController = controller;
+            emitHook('onProgress', 35);
+
+            const savedScrollY = window.scrollY || 0;
+            const unlockForm = () => {
+                form.removeAttribute('data-sp-submitting');
+                if (btn) {
+                    btn.disabled = false;
+                    if (isInputBtn) btn.value = origLabel;
+                    else btn.textContent = origLabel;
+                }
+                if (origEnctype || hasFileInput) {
+                    const enc = hasFileInput ? 'multipart/form-data' : origEnctype;
+                    try { form.enctype = enc; } catch (_) { /* ignore */ }
+                    try { form.encoding = enc; } catch (_) { /* ignore */ }
+                }
+                runtime.resetPostSubmitGuard();
+            };
+
+            try {
+                const fetchInit = {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    body,
+                    signal: controller ? controller.signal : undefined
+                };
+                if (headers) fetchInit.headers = headers;
+                const resp = await fetch(actionUrlObj.href, fetchInit);
+                if (activeNavController !== controller) {
+                    unlockForm();
+                    return;
+                }
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                const ct = resp.headers.get('content-type') || '';
+                if (ct && !/text\/html|application\/xhtml/i.test(ct)) throw new Error('Non-HTML');
+                const respUrlObj = normalizeSameSiteHost(new URL(resp.url || actionUrlObj.href, window.location.href));
+                const buf = await resp.arrayBuffer();
+                const postHtml = decodeHtmlBuffer(buf, ct);
+                if (activeNavController !== controller) {
+                    unlockForm();
+                    return;
+                }
+
+                const hasForumShell = /id\s*=\s*["']?(?:wrapA|main)["']?/i.test(postHtml);
+                if (!/^\/post\.php$/i.test(respUrlObj.pathname)) {
+                    if (isTurboEligibleUrl(respUrlObj) && hasForumShell) {
+                        cache.clear();
+                        emitHook('onProgress', 90);
+                        const usePush = shouldPushHistoryAfterPost(route, respUrlObj);
+                        const keepScroll = (!usePush && route.name === 'read' && !respUrlObj.hash) ? savedScrollY : null;
+                        if (!usePush) {
+                            try { window.history.replaceState({ spTurbo: true, scrollY: keepScroll || 0 }, '', respUrlObj.href); } catch (_) { /* ignore */ }
+                        }
+                        await swapDocumentFromHtml(postHtml, respUrlObj.href, usePush, keepScroll);
+                        return;
+                    }
+                    unlockForm();
+                    emitHook('onProgress', 0);
+                    emitNotice({
+                        level: 'error',
+                        title: labels.failTitle,
+                        message: /login\.php/i.test(respUrlObj.pathname)
+                            ? '登录状态已失效，草稿已保留，请重新登录后再提交。'
+                            : '页面发生了异常跳转，草稿已保留，请检查后重试。',
+                        form,
+                        action: kind
+                    });
+                    return;
+                }
+
+                const info = extractPostResponseInfo(postHtml, respUrlObj.href);
+                if (!info.ok) {
+                    unlockForm();
+                    emitHook('onProgress', 0);
+                    if (/验证码/.test(info.message || '') && form.querySelectorAll) {
+                        const ckImgs = form.querySelectorAll('img[src*="ck.php"]');
+                        for (let i = 0; i < ckImgs.length; i++) {
+                            try {
+                                const u = new URL(ckImgs[i].getAttribute('src'), window.location.href);
+                                u.searchParams.set('nowtime', String(Date.now()));
+                                ckImgs[i].src = u.href;
+                            } catch (_) { /* ignore */ }
+                        }
+                    }
+                    emitNotice({
+                        level: 'error',
+                        title: labels.failTitle,
+                        message: info.message,
+                        form,
+                        action: kind
+                    });
+                    return;
+                }
+
+                cache.clear();
+                emitHook('onProgress', 70);
+                const targetUrlObj = new URL(info.targetUrl, window.location.href);
+                const usePush = shouldPushHistoryAfterPost(route, targetUrlObj);
+                const freshEntry = await cache.fetchPageHtml(targetUrlObj.href, controller ? controller.signal : undefined, true);
+                if (activeNavController !== controller) {
+                    unlockForm();
+                    return;
+                }
+                emitHook('onProgress', 90);
+                const keepScroll = (!usePush && route.name === 'read' && !targetUrlObj.hash) ? savedScrollY : null;
+                if (!usePush) {
+                    try {
+                        window.history.replaceState({ spTurbo: true, scrollY: keepScroll || 0 }, '', freshEntry.finalUrl);
+                    } catch (_) { /* ignore */ }
+                }
+                await swapDocumentFromHtml(freshEntry.html, freshEntry.finalUrl, usePush, keepScroll);
+                if (info.needsModeration) {
+                    emitNotice({
+                        level: 'info',
+                        title: '已提交待审核',
+                        message: info.message || '帖子已提交，需管理员审核后显示。',
+                        action: kind
+                    });
+                }
+            } catch (err) {
+                if (err && err.name === 'AbortError') {
+                    unlockForm();
+                    return;
+                }
+                unlockForm();
+                emitHook('onProgress', 0);
+                emitNotice({
+                    level: 'error',
+                    title: labels.failTitle,
+                    message: '提交请求失败（网络或服务器异常），已保留您输入的内容，请稍后重试。',
+                    form,
+                    action: kind
+                });
+            } finally {
+                if (activeNavController === controller) activeNavController = null;
+            }
+        }
+
+        async function submitVoteForm(form, actionUrlObj, submitter) {
+            if (!form || form.getAttribute('data-sp-submitting') === '1') return;
+            const voteInputs = form.querySelectorAll ? form.querySelectorAll('input[name^="voteid"]') : [];
+            if (voteInputs.length) {
+                let anyChecked = false;
+                for (let i = 0; i < voteInputs.length; i++) {
+                    if (voteInputs[i].checked) { anyChecked = true; break; }
+                }
+                if (!anyChecked) {
+                    emitNotice({
+                        level: 'error',
+                        title: '请选择投票选项',
+                        message: '请先勾选至少一个选项后再提交投票。',
+                        form,
+                        action: 'vote'
+                    });
+                    return;
+                }
+            }
+
+            const btn = findPostSubmitButton(form, submitter);
+            const isInputBtn = Boolean(btn && btn.tagName === 'INPUT');
+            const origLabel = btn ? (isInputBtn ? btn.value : btn.textContent) : '';
+            const params = serializeFormParams(form, btn);
+
+            form.setAttribute('data-sp-submitting', '1');
+            if (btn) {
+                btn.disabled = true;
+                if (isInputBtn) btn.value = '投票中...';
+                else btn.textContent = '投票中...';
+            }
+
+            clearTimeout(metaRefreshTimer);
+            metaRefreshTimer = null;
+            if (activeNavController) {
+                try { activeNavController.abort(); } catch (_) { /* ignore */ }
+            }
+            const controller = typeof AbortController === 'function' ? new AbortController() : null;
+            activeNavController = controller;
+            emitHook('onProgress', 35);
+
+            const savedScrollY = window.scrollY || 0;
+            const unlockVote = () => {
+                form.removeAttribute('data-sp-submitting');
+                if (btn) {
+                    btn.disabled = false;
+                    if (isInputBtn) btn.value = origLabel;
+                    else btn.textContent = origLabel;
+                }
+            };
+
+            try {
+                const resp = await fetch(actionUrlObj.href, {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+                    body: params.toString(),
+                    signal: controller ? controller.signal : undefined
+                });
+                if (activeNavController !== controller) { unlockVote(); return; }
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                const ct = resp.headers.get('content-type') || '';
+                if (ct && !/text\/html|application\/xhtml/i.test(ct)) throw new Error('Non-HTML');
+                const respUrlObj = normalizeSameSiteHost(new URL(resp.url || actionUrlObj.href, window.location.href));
+                const voteHtml = decodeHtmlBuffer(await resp.arrayBuffer(), ct);
+                if (activeNavController !== controller) { unlockVote(); return; }
+
+                const hasForumShell = /id\s*=\s*["']?(?:wrapA|main)["']?/i.test(voteHtml);
+                if (!/^\/job\.php$/i.test(respUrlObj.pathname) && isTurboEligibleUrl(respUrlObj) && hasForumShell) {
+                    cache.clear();
+                    emitHook('onProgress', 90);
+                    try { window.history.replaceState({ spTurbo: true, scrollY: savedScrollY }, '', respUrlObj.href); } catch (_) { /* ignore */ }
+                    await swapDocumentFromHtml(voteHtml, respUrlObj.href, false, savedScrollY);
+                    emitNotice({ level: 'success', title: '投票成功', message: '已提交您的投票并更新结果。', action: 'vote' });
+                    return;
+                }
+
+                const info = extractPostResponseInfo(voteHtml, respUrlObj.href);
+                if (!info.ok) {
+                    unlockVote();
+                    emitHook('onProgress', 0);
+                    emitNotice({ level: 'error', title: '投票失败', message: info.message, form, action: 'vote' });
+                    return;
+                }
+
+                cache.clear();
+                emitHook('onProgress', 70);
+                const targetUrl = info.targetUrl || route.url;
+                const freshEntry = await cache.fetchPageHtml(targetUrl, controller ? controller.signal : undefined, true);
+                if (activeNavController !== controller) { unlockVote(); return; }
+                emitHook('onProgress', 90);
+                try { window.history.replaceState({ spTurbo: true, scrollY: savedScrollY }, '', freshEntry.finalUrl); } catch (_) { /* ignore */ }
+                await swapDocumentFromHtml(freshEntry.html, freshEntry.finalUrl, false, savedScrollY);
+                emitNotice({ level: 'success', title: '投票成功', message: '已提交您的投票并更新结果。', action: 'vote' });
+            } catch (err) {
+                unlockVote();
+                if (err && err.name === 'AbortError') return;
+                emitHook('onProgress', 0);
+                emitNotice({ level: 'error', title: '投票失败', message: '投票请求失败，请稍后重试。', form, action: 'vote' });
+            } finally {
+                if (activeNavController === controller) activeNavController = null;
+            }
+        }
+
         // isHover：悬停猜测，受并发上限约束；pointerdown 点击在即，不受限
         function prefetch(urlStr, isHover) {
             if (!urlStr || urlStr === route.url || cache.has(urlStr) || cache.isInflight(urlStr)) return;
@@ -1719,10 +2239,33 @@
             }, false);
 
             // 2b. 分页「Go」输入框回车（站点内联 location= 跳转会整页白闪）-> 捕获阶段改走 Turbo
+            // 2c. 发帖/快速回复 Ctrl+Enter / Alt+S（站点 quickpost 会直调 form.submit() 绕过 submit 事件）-> 捕获阶段走 requestSubmit + Turbo
             document.addEventListener('keydown', (e) => {
-                if (!isEnabled() || e.defaultPrevented) return;
-                if (!(e.key === 'Enter' || e.keyCode === 13) || e.isComposing) return;
-                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                if (!isEnabled() || e.defaultPrevented || e.isComposing) return;
+                const isEnter = e.key === 'Enter' || e.keyCode === 13;
+                const isAltS = e.altKey && !e.ctrlKey && !e.metaKey && ((e.key || '').toLowerCase() === 's' || e.keyCode === 83);
+                const isQuickSubmitKey = (((e.ctrlKey || e.metaKey) && isEnter && !e.altKey && !e.shiftKey) || isAltS);
+                if (isQuickSubmitKey) {
+                    const postForm = getQuickPostForm(e.target);
+                    if (postForm) {
+                        e.preventDefault();
+                        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+                        else if (typeof e.stopPropagation === 'function') e.stopPropagation();
+                        if (postForm.getAttribute('data-sp-submitting') === '1') return;
+                        const submitBtn = findPostSubmitButton(postForm, null);
+                        if (typeof postForm.requestSubmit === 'function') {
+                            if (submitBtn && !submitBtn.disabled && (submitBtn.type === 'submit' || submitBtn.tagName === 'BUTTON')) {
+                                postForm.requestSubmit(submitBtn);
+                            } else {
+                                postForm.requestSubmit();
+                            }
+                        } else if (typeof postForm.dispatchEvent === 'function' && typeof Event === 'function') {
+                            postForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+                        }
+                        return;
+                    }
+                }
+                if (!isEnter || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
                 const urlObj = getPageJumpTurboUrl(e.target);
                 if (!urlObj) return;
                 e.preventDefault();
@@ -1732,21 +2275,32 @@
                 navigate(urlObj.href, { pushHistory: true, restoreScrollY: null });
             }, true);
 
-            // 3. 表单提交清空预取缓存；search.php 走 Turbo 无闪提交
+            // 3. 表单提交清空预取缓存；search.php 与 post.php（发帖/回复/编辑）走 Turbo 无闪提交
             document.addEventListener('submit', (e) => {
                 cache.clear();
-                if (!isEnabled() || e.defaultPrevented) return;
+                if (!isEnabled() || e.defaultPrevented || typeof fetch !== 'function') return;
                 const form = e.target;
                 if (!form || form.tagName !== 'FORM') return;
                 const targetAttr = (form.getAttribute('target') || '').toLowerCase();
                 if (targetAttr && targetAttr !== '_self') return;
                 const rawAction = form.getAttribute('action') || window.location.href;
                 let actionUrlObj = null;
-                try { actionUrlObj = new URL(rawAction, window.location.href); } catch (_) { return; }
+                try { actionUrlObj = normalizeSameSiteHost(new URL(rawAction, window.location.href)); } catch (_) { return; }
                 if (actionUrlObj.origin !== window.location.origin) return;
-                if (!/^\/search\.php$/i.test(actionUrlObj.pathname)) return;
-                e.preventDefault();
-                submitSearchForm(form, actionUrlObj, e.submitter || null);
+                if (/^\/search\.php$/i.test(actionUrlObj.pathname)) {
+                    e.preventDefault();
+                    submitSearchForm(form, actionUrlObj, e.submitter || null);
+                    return;
+                }
+                if (isPostFormEligible(form, actionUrlObj, e.submitter || null)) {
+                    e.preventDefault();
+                    submitPostForm(form, actionUrlObj, e.submitter || null);
+                    return;
+                }
+                if (isVoteFormEligible(form, actionUrlObj)) {
+                    e.preventDefault();
+                    submitVoteForm(form, actionUrlObj, e.submitter || null);
+                }
             }, false);
 
             // 4. 浏览器前进 / 后退无缝还原
@@ -1888,6 +2442,16 @@
                     if (typeof components[i].onProgress === 'function') components[i].onProgress(pct, ctx);
                 }
             },
+            onNotice(payload) {
+                const ctx = makeCtx();
+                let handled = false;
+                for (let i = 0; i < components.length; i++) {
+                    if (typeof components[i].onNotice === 'function' && components[i].onNotice(payload, ctx) === true) {
+                        handled = true;
+                    }
+                }
+                return handled;
+            },
             onBeforeSwap(navCtx) {
                 unmountActive(makeCtx(navCtx));
             },
@@ -2006,6 +2570,7 @@
     const PROGRESS_ID = 'sp-turbo-progress';
     const SETTINGS_MODAL_ID = 'sp-dark-settings-mask';
     const LATE_HINT_ID = 'sp-dark-late-hint';
+    const NOTICE_ID = 'sp-turbo-notice';
     const LATE_HINT_THRESHOLD = 3;
     const LATE_HINT_IMG_URL = 'https://raw.githubusercontent.com/hunmeng/tampermonkey_ad/main/spring_plus_dark/docs/dynamic_api.png';
     const INLINE_SELECTOR = '[style*="color"],[style*="COLOR"],[style*="background"],[style*="BACKGROUND"],font[color]';
@@ -2665,7 +3230,7 @@
     /* 发帖页 post.php 编辑器暗黑 UI、标题框修整、顶栏单行合并与放大重排工具栏 */
     ${D} [data-sp-title-row="1"]{height:auto!important;margin:10px 0 8px 205px!important;display:flex!important;align-items:center!important;gap:8px!important;box-sizing:border-box!important}
     ${D} div.input[data-sp-title-wrap="1"],${D} [data-sp-title-wrap="1"]{float:none!important;background:transparent!important;background-image:none!important;border:0!important;box-shadow:none!important;padding:0!important;margin:0!important;width:100%!important;max-width:100%!important;height:auto!important;flex:1 1 auto!important;display:flex!important;align-items:center!important;gap:8px!important;box-sizing:border-box!important}
-    ${D} [data-sp-title-wrap="1"]>span{float:none!important;padding:0!important;margin:0!important;display:inline-flex!important;align-items:center!important;flex-shrink:0!important}
+    ${D} [data-sp-title-wrap="1"]>span:not(.sp-title-wc){float:none!important;padding:0!important;margin:0!important;display:inline-flex!important;align-items:center!important;flex-shrink:0!important}
     ${D} [data-sp-title-wrap="1"] select{width:auto!important;min-width:108px!important;height:36px!important;padding:0 10px!important;margin:0!important;font-size:13px!important;border-radius:7px!important;box-sizing:border-box!important}
     ${D} [data-sp-title-wrap="1"] input[name="atc_title"],${D} form[name="FORM"] input[name="atc_title"]{flex:1 1 auto!important;width:100%!important;max-width:100%!important;height:36px!important;padding:0 12px!important;margin:0!important;font-size:14px!important;background:var(--sp-bg-input)!important;color:var(--sp-text-title)!important;border:1px solid var(--sp-border-strong)!important;border-radius:7px!important;box-sizing:border-box!important}
     ${D} [data-sp-title-wrap="1"] input[name="atc_title"]:focus,${D} form[name="FORM"] input[name="atc_title"]:focus{border-color:var(--sp-accent)!important;box-shadow:0 0 0 2px var(--sp-accent-soft)!important}
@@ -2732,6 +3297,51 @@
     ${D} #peacemakerconfig>div>div,${D} .blackListItem{background:var(--sp-bg-surface)!important;color:var(--sp-text-primary)!important;border:1px solid var(--sp-border)!important;border-radius:6px!important}
     ${D} .dropdown-content a{color:var(--sp-text-primary)!important}
     ${D} .dropdown-content a:hover,${D} .menu li:hover,${D} .menu a:hover{background:var(--sp-bg-hover)!important}
+
+    /* 投票帖投票卡片 .tt2（现代进度条、整行可点、领先项高亮、深浅色适配） */
+    ${D} form[data-sp-poll-form="1"]{margin:0!important;padding:0!important}
+    ${D} .tt2[data-sp-poll="1"]{background:var(--sp-bg-surface)!important;border:1px solid var(--sp-border)!important;border-radius:10px!important;margin:10px auto 14px!important;padding:0!important;overflow:hidden!important;box-sizing:border-box!important}
+    ${D} .tt2[data-sp-poll="1"]>table{width:100%!important;border-collapse:collapse!important;border-spacing:0!important;background:transparent!important;border:0!important;table-layout:fixed!important}
+    ${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-head="1"]>th.h{padding:10px 16px!important;font-size:12.5px!important;font-weight:500!important;line-height:24px!important;color:var(--sp-text-secondary)!important;text-align:left!important;border:0!important;border-bottom:1px solid var(--sp-border)!important;border-radius:0!important}
+    ${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-head="1"]>th.h b{color:var(--sp-accent)!important;font-weight:700!important;padding:0 3px!important;font-variant-numeric:tabular-nums!important}
+    ${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-head="1"]>th.h .fr{float:right!important;margin:0 0 0 12px!important;line-height:1!important}
+    ${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-head="1"]>th.h .fr a,${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-head="1"]>th.h .fr a:link,${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-head="1"]>th.h .fr a:visited{display:inline-flex!important;align-items:center!important;height:24px!important;padding:0 10px!important;border-radius:6px!important;background:var(--sp-bg-elevated)!important;border:1px solid var(--sp-border-strong)!important;color:var(--sp-text-secondary)!important;font-size:12px!important;font-weight:500!important;line-height:1!important;text-decoration:none!important;box-sizing:border-box!important}
+    ${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-head="1"]>th.h .fr a:hover{background:var(--sp-bg-hover)!important;border-color:var(--sp-accent)!important;color:var(--sp-accent)!important;text-decoration:none!important}
+    ${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-row="1"]>th,${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-row="1"]>td{background:var(--sp-bg-surface)!important;border:0!important;border-bottom:1px solid var(--sp-border-row)!important;padding:9px 16px!important;vertical-align:middle!important;box-sizing:border-box!important}
+    ${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-row="1"]>th{width:34%!important;text-align:left!important;font-weight:400!important;padding-right:12px!important}
+    ${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-row="1"]>td{width:66%!important;text-align:left!important;padding-left:12px!important}
+    ${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-row="1"]:hover>th,${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-row="1"]:hover>td{background:var(--sp-bg-hover)!important}
+    ${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-row="1"] td a{color:var(--sp-link-soft)!important;font-size:12px!important}
+    .tt2[data-sp-poll="1"] .sp-poll-opt{display:flex!important;align-items:center!important;gap:10px!important;width:100%!important;min-height:22px!important;margin:0!important;padding:2px 0!important;cursor:pointer!important;user-select:none!important;box-sizing:border-box!important}
+    .tt2[data-sp-poll="1"] .sp-poll-opt-readonly{cursor:default!important}
+    .tt2[data-sp-poll="1"] .sp-poll-opt input{margin:0!important;flex:0 0 auto!important;width:15px!important;height:15px!important;cursor:pointer!important}
+    .tt2[data-sp-poll="1"] .sp-poll-opt-text{font-size:13.5px!important;line-height:1.45!important;word-break:break-word!important}
+    ${D} .tt2[data-sp-poll="1"] .sp-poll-opt-text{color:var(--sp-text-primary)!important}
+    ${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-top="1"] .sp-poll-opt-text{color:var(--sp-text-title)!important;font-weight:500!important}
+    ${D} .tt2[data-sp-poll="1"] .sp-poll-opt input:checked+.sp-poll-opt-text{color:var(--sp-accent)!important;font-weight:600!important}
+    .tt2[data-sp-poll="1"] .sp-poll-meter{display:flex!important;align-items:center!important;gap:14px!important;width:100%!important}
+    .tt2[data-sp-poll="1"] .sp-poll-track{flex:1 1 auto!important;min-width:80px!important;height:10px!important;border-radius:999px!important;overflow:hidden!important;box-sizing:border-box!important}
+    ${D} .tt2[data-sp-poll="1"] .sp-poll-track{background:var(--sp-bg-input)!important;border:1px solid var(--sp-border)!important}
+    html[data-sp-dark="0"] .tt2[data-sp-poll="1"] .sp-poll-track{background:#e5e7eb!important;border:1px solid #d1d5db!important}
+    .tt2[data-sp-poll="1"] .sp-poll-fill{height:100%!important;border-radius:999px!important;transition:width .24s ease!important}
+    .tt2[data-sp-poll="1"] .sp-poll-fill[data-sp-nonzero="1"]{min-width:6px!important}
+    ${D} .tt2[data-sp-poll="1"] .sp-poll-fill{background:linear-gradient(90deg,#2b4c7e 0%,#4f83cc 100%)!important}
+    ${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-top="1"] .sp-poll-fill{background:linear-gradient(90deg,#2459c9 0%,#58a6ff 100%)!important}
+    html[data-sp-dark="0"] .tt2[data-sp-poll="1"] .sp-poll-fill{background:linear-gradient(90deg,#60a5fa 0%,#3b82f6 100%)!important}
+    html[data-sp-dark="0"] .tt2[data-sp-poll="1"] tr[data-sp-poll-top="1"] .sp-poll-fill{background:linear-gradient(90deg,#2563eb 0%,#1d4ed8 100%)!important}
+    .tt2[data-sp-poll="1"] .sp-poll-stat{flex:0 0 auto!important;min-width:108px!important;display:inline-flex!important;align-items:baseline!important;justify-content:flex-end!important;gap:8px!important;white-space:nowrap!important;font-variant-numeric:tabular-nums!important}
+    .tt2[data-sp-poll="1"] .sp-poll-votes{font-size:12.5px!important;font-weight:600!important}
+    .tt2[data-sp-poll="1"] .sp-poll-pct{font-size:12px!important;min-width:44px!important;text-align:right!important}
+    ${D} .tt2[data-sp-poll="1"] .sp-poll-votes{color:var(--sp-text-primary)!important}
+    ${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-top="1"] .sp-poll-votes{color:var(--sp-accent)!important}
+    ${D} .tt2[data-sp-poll="1"] .sp-poll-pct{color:var(--sp-text-muted)!important}
+    ${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-top="1"] .sp-poll-pct{color:var(--sp-text-secondary)!important}
+    html[data-sp-dark="0"] .tt2[data-sp-poll="1"] .sp-poll-votes{color:#1f2937!important}
+    html[data-sp-dark="0"] .tt2[data-sp-poll="1"] .sp-poll-pct{color:#6b7280!important}
+    ${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-foot="1"]>th,${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-foot="1"]>td{background:var(--sp-bg-subheader)!important;border:0!important;border-top:1px solid var(--sp-border)!important;padding:10px 16px!important;vertical-align:middle!important;font-size:12px!important;text-align:left!important}
+    ${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-foot="1"]>td>div{display:flex!important;align-items:center!important;justify-content:flex-end!important;gap:10px!important}
+    ${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-foot="1"] input.btn,${D} .tt2[data-sp-poll="1"] tr[data-sp-poll-foot="1"] input[type="submit"]{height:32px!important;min-width:96px!important;padding:0 20px!important;margin:0!important;font-size:13px!important;font-weight:600!important;line-height:30px!important;border-radius:7px!important;box-sizing:border-box!important}
+    ${D} .tt2[data-sp-poll="1"] tbody>tr:last-child>th,${D} .tt2[data-sp-poll="1"] tbody>tr:last-child>td{border-bottom:0!important}
     `;
     }
 
@@ -2893,6 +3503,36 @@
     ${D} #${LATE_HINT_ID} .sp-late-btn:hover{border-color:var(--sp-accent,#58a6ff)!important;color:var(--sp-accent,#58a6ff)!important}
     ${D} #${LATE_HINT_ID} .sp-late-btn-primary{background:#2459c9!important;color:#e2e8f4!important;border-color:#356ad8!important;font-weight:600!important}
     ${D} #${LATE_HINT_ID} .sp-late-btn-primary:hover{background:#1d4ed8!important;color:#e2e8f4!important}
+
+    /* 发帖/回复/操作轻提示条（支持深浅色，零 backdrop-filter） */
+    #${NOTICE_ID}{position:fixed!important;top:18px!important;left:50%!important;transform:translateX(-50%)!important;z-index:2147483645!important;width:min(460px,calc(100vw - 32px))!important;display:flex!important;align-items:flex-start!important;gap:10px!important;padding:11px 14px!important;border-radius:10px!important;background:var(--sp-bg-surface,#151922)!important;color:var(--sp-text-primary,#b6c0cf)!important;border:1px solid var(--sp-border-strong,#344056)!important;border-left:4px solid var(--sp-accent,#58a6ff)!important;box-shadow:0 12px 32px rgba(0,0,0,.5)!important;box-sizing:border-box!important;text-align:left!important;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif!important;font-size:12.5px!important;line-height:1.5!important}
+    #${NOTICE_ID}[data-sp-level="error"]{border-left-color:var(--sp-s1,#ff7b72)!important}
+    #${NOTICE_ID}[data-sp-level="success"]{border-left-color:var(--sp-s3,#6fdd8b)!important}
+    ${L} #${NOTICE_ID}{background:#ffffff!important;color:#1f2937!important;border-color:#cbd5e1!important;border-left-color:#2563eb!important;box-shadow:0 10px 28px rgba(15,23,42,.16)!important}
+    ${L} #${NOTICE_ID}[data-sp-level="error"]{border-left-color:#dc2626!important}
+    ${L} #${NOTICE_ID}[data-sp-level="success"]{border-left-color:#16a34a!important}
+    #${NOTICE_ID} .sp-notice-body{flex:1 1 auto!important;min-width:0!important}
+    #${NOTICE_ID} .sp-notice-title{font-size:13px!important;font-weight:600!important;color:var(--sp-text-heading,#d2dbe8)!important;margin-bottom:2px!important}
+    ${L} #${NOTICE_ID} .sp-notice-title{color:#111827!important}
+    #${NOTICE_ID} .sp-notice-msg{color:var(--sp-text-primary,#b6c0cf)!important;word-break:break-word!important;white-space:pre-line!important}
+    ${L} #${NOTICE_ID} .sp-notice-msg{color:#374151!important}
+    ${D} #${NOTICE_ID} .sp-notice-close,#${NOTICE_ID} .sp-notice-close{flex:0 0 auto!important;width:24px!important;height:24px!important;padding:0!important;border:0!important;border-radius:5px!important;background:transparent!important;color:var(--sp-text-secondary,#838fa3)!important;font-size:18px!important;line-height:1!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;cursor:pointer!important}
+    ${D} #${NOTICE_ID} .sp-notice-close:hover,#${NOTICE_ID} .sp-notice-close:hover{background:rgba(255,255,255,.08)!important;color:var(--sp-text-title,#cdd6e4)!important}
+    ${L} #${NOTICE_ID} .sp-notice-close:hover{background:rgba(15,23,42,.08)!important;color:#111827!important}
+
+    /* 实时字数检查胶囊与标题字数计数 */
+    [data-sp-word-check="1"],.sp-title-wc{font-variant-numeric:tabular-nums!important;white-space:nowrap!important}
+    ${D} a.sp-wc-pill,.sp-wc-pill{display:inline-flex!important;align-items:center!important;justify-content:center!important;height:26px!important;padding:0 10px!important;margin:0 0 0 8px!important;border-radius:6px!important;font-size:12px!important;font-weight:500!important;line-height:1!important;vertical-align:middle!important;text-decoration:none!important;cursor:pointer!important;box-sizing:border-box!important;background:var(--sp-bg-elevated,#212838)!important;color:var(--sp-text-secondary,#838fa3)!important;border:1px solid var(--sp-border-strong,#344056)!important}
+    ${D} a.sp-wc-pill:hover{background:var(--sp-bg-hover,#1f2636)!important;border-color:var(--sp-accent,#58a6ff)!important;color:var(--sp-accent,#58a6ff)!important;text-decoration:none!important}
+    ${L} a.sp-wc-pill{background:#f3f4f6!important;color:#4b5563!important;border:1px solid #d1d5db!important;text-decoration:none!important}
+    ${L} a.sp-wc-pill:hover{background:#e5e7eb!important;border-color:#2563eb!important;color:#2563eb!important;text-decoration:none!important}
+    .sp-title-wc{display:inline-flex!important;align-items:center!important;justify-content:center!important;flex-shrink:0!important;height:24px!important;padding:0 8px!important;margin-left:6px!important;border-radius:6px!important;font-size:11.5px!important;font-weight:500!important;line-height:1!important;box-sizing:border-box!important}
+    ${D} .sp-title-wc{background:var(--sp-bg-alt,#191e2a)!important;color:var(--sp-text-muted,#616d82)!important;border:1px solid var(--sp-border,#242c3c)!important}
+    ${L} .sp-title-wc{background:#f3f4f6!important;color:#6b7280!important;border:1px solid #d1d5db!important}
+    ${D} #editor-tool span a[data-sp-count-state="warn"],${D} a.sp-wc-pill[data-sp-count-state="warn"],${D} [data-sp-word-check="1"][data-sp-count-state="warn"],${D} .sp-title-wc[data-sp-count-state="warn"]{background:rgba(242,166,90,.14)!important;border-color:rgba(242,166,90,.48)!important;color:var(--sp-s2,#f2a65a)!important}
+    ${D} #editor-tool span a[data-sp-count-state="error"],${D} a.sp-wc-pill[data-sp-count-state="error"],${D} [data-sp-word-check="1"][data-sp-count-state="error"],${D} .sp-title-wc[data-sp-count-state="error"]{background:rgba(255,123,114,.14)!important;border-color:rgba(255,123,114,.52)!important;color:var(--sp-s1,#ff7b72)!important}
+    ${L} a.sp-wc-pill[data-sp-count-state="warn"],${L} [data-sp-word-check="1"][data-sp-count-state="warn"],${L} .sp-title-wc[data-sp-count-state="warn"]{background:#fffbeb!important;border-color:#f59e0b!important;color:#b45309!important}
+    ${L} a.sp-wc-pill[data-sp-count-state="error"],${L} [data-sp-word-check="1"][data-sp-count-state="error"],${L} .sp-title-wc[data-sp-count-state="error"]{background:#fef2f2!important;border-color:#ef4444!important;color:#b91c1c!important}
     `;
     }
 
@@ -3412,6 +4052,102 @@
     }
 
     // ==========================================
+    // [module] ui/components/turbo_notice.js
+    // ==========================================
+    /**
+     * Turbo 操作轻提示条（发帖/回复报错保留草稿提示、待审核提示等）
+     * - 声明 getPersistentNodes 以支持跨切页保留（如发帖后跳至版块列表的待审核提示）
+     */
+    function createTurboNoticeComponent() {
+        let noticeEl = null;
+        let hideTimer = null;
+        let boundForm = null;
+        let formInputHandler = null;
+        let keyBound = false;
+
+        function unbindForm() {
+            if (boundForm && formInputHandler && typeof boundForm.removeEventListener === 'function') {
+                boundForm.removeEventListener('input', formInputHandler);
+            }
+            boundForm = null;
+            formInputHandler = null;
+        }
+
+        function hide() {
+            clearTimeout(hideTimer);
+            hideTimer = null;
+            unbindForm();
+            if (noticeEl && noticeEl.parentNode) noticeEl.remove();
+            noticeEl = null;
+        }
+
+        function bindGlobal() {
+            if (keyBound) return;
+            keyBound = true;
+            window.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && noticeEl) hide();
+            }, true);
+        }
+
+        function onNotice(payload) {
+            if (!payload || !payload.message || !document.body) return false;
+            hide();
+
+            const level = payload.level === 'error' ? 'error' : (payload.level === 'success' ? 'success' : 'info');
+            const el = document.createElement('div');
+            el.id = NOTICE_ID;
+            el.setAttribute('data-sp-level', level);
+            el.setAttribute('role', level === 'error' ? 'alert' : 'status');
+            el.setAttribute('aria-live', level === 'error' ? 'assertive' : 'polite');
+
+            const body = document.createElement('div');
+            body.className = 'sp-notice-body';
+            if (payload.title) {
+                const title = document.createElement('div');
+                title.className = 'sp-notice-title';
+                title.textContent = String(payload.title);
+                body.appendChild(title);
+            }
+            const msg = document.createElement('div');
+            msg.className = 'sp-notice-msg';
+            msg.textContent = String(payload.message);
+            body.appendChild(msg);
+
+            const closeBtn = document.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.className = 'sp-notice-close';
+            closeBtn.setAttribute('aria-label', '关闭提示');
+            closeBtn.textContent = '×';
+            closeBtn.addEventListener('click', hide);
+
+            el.appendChild(body);
+            el.appendChild(closeBtn);
+            document.body.appendChild(el);
+            noticeEl = el;
+
+            if (payload.form && typeof payload.form.addEventListener === 'function') {
+                boundForm = payload.form;
+                formInputHandler = () => hide();
+                boundForm.addEventListener('input', formInputHandler, { once: true });
+            }
+
+            hideTimer = setTimeout(hide, level === 'error' ? 8000 : 5000);
+            return true;
+        }
+
+        return {
+            id: 'turbo-notice',
+            routes: '*',
+            bindGlobal,
+            onNotice,
+            unmount: hide,
+            getPersistentNodes() {
+                return noticeEl ? [noticeEl] : [];
+            }
+        };
+    }
+
+    // ==========================================
     // [module] ui/components/board_announcement.js
     // ==========================================
     function createBoardAnnouncementComponent(options) {
@@ -3771,6 +4507,162 @@
         }
     }
 
+    function formatPollPercent(votes, total) {
+        if (!(total > 0) || !(votes > 0)) return '0%';
+        const pct = (votes / total) * 100;
+        const rounded = Math.round(pct * 10) / 10;
+        return (rounded % 1 === 0 ? rounded.toFixed(0) : rounded.toFixed(1)) + '%';
+    }
+
+    function enhancePollForms(rootNode) {
+        const scope = rootNode || document.body;
+        if (!scope || !scope.querySelectorAll) return;
+        const boxes = scope.querySelectorAll('.tt2');
+        for (let i = 0; i < boxes.length; i++) {
+            const box = boxes[i];
+            if (!box || (box.getAttribute && box.getAttribute('data-sp-poll') === '1')) continue;
+            const form = box.closest ? box.closest('form') : null;
+            const act = form ? (form.getAttribute('action') || '') : '';
+            const isVoteForm = Boolean(form && (/(?:^|[?&-])action[-=]vote\b/i.test(act) || (form.getAttribute('name') || '').toLowerCase() === 'vote'));
+            const hasVoteBar = Boolean(box.querySelector && box.querySelector('img[src*="tab-two.gif"]'));
+            const hasVoteInput = Boolean(box.querySelector && box.querySelector('input[name^="voteid"]'));
+            if (!isVoteForm && !hasVoteBar && !hasVoteInput) continue;
+
+            box.setAttribute('data-sp-poll', '1');
+            if (form) form.setAttribute('data-sp-poll-form', '1');
+
+            const rows = box.querySelectorAll ? box.querySelectorAll('tr') : [];
+            const optionRows = [];
+            let sumVotes = 0;
+            let maxVotes = 0;
+
+            for (let r = 0; r < rows.length; r++) {
+                const tr = rows[r];
+                const th = tr.querySelector ? tr.querySelector('th') : null;
+                const td = tr.querySelector ? tr.querySelector('td') : null;
+                if (th && th.classList && th.classList.contains('h')) {
+                    tr.setAttribute('data-sp-poll-head', '1');
+                    continue;
+                }
+                if ((th && th.classList && th.classList.contains('tr4')) || (td && td.classList && td.classList.contains('tr4'))) {
+                    tr.setAttribute('data-sp-poll-foot', '1');
+                    if (td) {
+                        const div = td.querySelector ? td.querySelector('div') : null;
+                        const holder = div || td;
+                        const kids = Array.from(holder.childNodes || []);
+                        for (let k = 0; k < kids.length; k++) {
+                            if (kids[k].nodeType === 3 && /^[\s\u00a0]+$/.test(kids[k].nodeValue || '')) {
+                                kids[k].remove();
+                            }
+                        }
+                    }
+                    continue;
+                }
+                const hasOptionInput = Boolean(tr.querySelector && tr.querySelector('input[name^="voteid"]'));
+                const barImg = td && td.querySelector ? td.querySelector('img[src*="tab-two.gif"]') : null;
+                if (!hasOptionInput && !barImg) continue;
+
+                let votes = null;
+                if (td) {
+                    const vm = (td.textContent || '').match(/(\d+)\s*票/);
+                    if (vm) {
+                        votes = parseInt(vm[1], 10) || 0;
+                        sumVotes += votes;
+                        if (votes > maxVotes) maxVotes = votes;
+                    }
+                }
+                optionRows.push({ tr, th, td, barImg, votes });
+            }
+
+            for (let r = 0; r < optionRows.length; r++) {
+                const { tr, th, td, barImg, votes } = optionRows[r];
+                tr.setAttribute('data-sp-poll-row', '1');
+                const isTop = maxVotes > 0 && votes === maxVotes;
+                if (isTop) tr.setAttribute('data-sp-poll-top', '1');
+
+                // 1. 左侧选项：用 <label class="sp-poll-opt"> 包裹，点击整项文字即可勾选单选/多选框
+                const optCell = th || td;
+                if (optCell && !(optCell.querySelector && optCell.querySelector('.sp-poll-opt'))) {
+                    const inputEl = optCell.querySelector ? optCell.querySelector('input[type="radio"], input[type="checkbox"]') : null;
+                    if (inputEl) {
+                        const label = document.createElement('label');
+                        label.className = 'sp-poll-opt';
+                        const textSpan = document.createElement('span');
+                        textSpan.className = 'sp-poll-opt-text';
+                        const children = Array.from(optCell.childNodes || []);
+                        label.appendChild(inputEl);
+                        for (let c = 0; c < children.length; c++) {
+                            if (children[c] !== inputEl) textSpan.appendChild(children[c]);
+                        }
+                        label.appendChild(textSpan);
+                        optCell.appendChild(label);
+                    } else if (th) {
+                        const wrap = document.createElement('span');
+                        wrap.className = 'sp-poll-opt sp-poll-opt-readonly';
+                        const textSpan = document.createElement('span');
+                        textSpan.className = 'sp-poll-opt-text';
+                        const children = Array.from(th.childNodes || []);
+                        for (let c = 0; c < children.length; c++) textSpan.appendChild(children[c]);
+                        wrap.appendChild(textSpan);
+                        th.appendChild(wrap);
+                    }
+                }
+
+                // 2. 右侧票数条：替换老旧 tab-two.gif 为现代圆角进度条 + 百分比 + 票数（保留 viewvoter 会员列表等尾部节点）
+                if (td && barImg && votes !== null && !(td.querySelector && td.querySelector('.sp-poll-meter'))) {
+                    const voteTextRe = /^[\u00a0\s]*\d+[\u00a0\s]*票(?:[\u00a0\s]*\([\d.]+%\))?[\u00a0\s]*$/;
+                    const dropNode = (n) => {
+                        if (!n) return;
+                        if (typeof n.remove === 'function') n.remove();
+                        else if (n.parentNode && typeof n.parentNode.removeChild === 'function') n.parentNode.removeChild(n);
+                    };
+                    const nextNode = barImg.nextSibling;
+                    if (nextNode && nextNode.nodeType === 3 && voteTextRe.test(nextNode.nodeValue || '')) {
+                        dropNode(nextNode);
+                    } else {
+                        const kids = Array.from(td.childNodes || []);
+                        for (let k = 0; k < kids.length; k++) {
+                            if (kids[k].nodeType === 3 && voteTextRe.test(kids[k].nodeValue || '')) {
+                                dropNode(kids[k]);
+                                break;
+                            }
+                        }
+                    }
+                    const pctNum = sumVotes > 0 ? Math.min(100, Math.max(0, (votes / sumVotes) * 100)) : 0;
+                    const meter = document.createElement('div');
+                    meter.className = 'sp-poll-meter';
+                    const track = document.createElement('div');
+                    track.className = 'sp-poll-track';
+                    const fill = document.createElement('div');
+                    fill.className = 'sp-poll-fill';
+                    if (votes > 0) fill.setAttribute('data-sp-nonzero', '1');
+                    fill.style.width = `${pctNum.toFixed(1)}%`;
+                    track.appendChild(fill);
+
+                    const stat = document.createElement('span');
+                    stat.className = 'sp-poll-stat';
+                    const votesEl = document.createElement('strong');
+                    votesEl.className = 'sp-poll-votes';
+                    votesEl.textContent = `${votes} 票`;
+                    const pctEl = document.createElement('span');
+                    pctEl.className = 'sp-poll-pct';
+                    pctEl.textContent = formatPollPercent(votes, sumVotes);
+                    stat.appendChild(votesEl);
+                    stat.appendChild(pctEl);
+
+                    meter.appendChild(track);
+                    meter.appendChild(stat);
+                    if (barImg.parentNode) {
+                        barImg.parentNode.insertBefore(meter, barImg);
+                        barImg.remove();
+                    } else {
+                        td.insertBefore(meter, td.firstChild);
+                    }
+                }
+            }
+        }
+    }
+
     function createPageEnhancersComponent() {
         return {
             id: 'page-enhancers',
@@ -3779,7 +4671,487 @@
                 enhanceSearchPage(ctx.body, ctx.route);
                 enhancePostEditorPage(ctx.body);
                 enhanceFriendLinks(ctx.body);
+                enhancePollForms(ctx.body);
             }
+        };
+    }
+
+    // ==========================================
+    // [module] ui/components/word_count.js
+    // ==========================================
+    let spWordCountEncoder = null;
+
+    function getUtf8ByteLength(str) {
+        if (!str) return 0;
+        if (typeof TextEncoder === 'function') {
+            if (!spWordCountEncoder) spWordCountEncoder = new TextEncoder();
+            return spWordCountEncoder.encode(str).length;
+        }
+        let bytes = 0;
+        for (let i = 0; i < str.length; i++) {
+            const c = str.charCodeAt(i);
+            if (c <= 0x7f) bytes += 1;
+            else if (c <= 0x7ff) bytes += 2;
+            else if (c >= 0xd800 && c <= 0xdbff) { bytes += 4; i++; }
+            else bytes += 3;
+        }
+        return bytes;
+    }
+
+    function getPhpwindByteLength(text, isMultiline) {
+        if (!text) return 0;
+        // 与 PHPWind 服务端保持一致：textarea 按 CRLF 换行并经 HTML 实体转义后计算 UTF-8 字节数
+        const posted = (isMultiline ? String(text).replace(/\r\n|\r|\n/g, '\r\n') : String(text))
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#039;');
+        return getUtf8ByteLength(posted);
+    }
+
+    function countUnicodeChars(str) {
+        return str ? Array.from(String(str)).length : 0;
+    }
+
+    function parseSitePostLimits(ctx) {
+        const route = ctx && ctx.route;
+        if (route && route.name === 'message') {
+            return { minBytes: 0, maxBytes: 1500, titleMaxChars: 0, titleMaxBytes: 75 };
+        }
+        let minBytes = 0;
+        let maxBytes = 50000;
+        const scanCode = (code) => {
+            if (!code) return;
+            const minM = code.match(/\bpostminchars\s*=\s*(?:parseInt\s*\(\s*['"]?)?(\d+)/);
+            if (minM) minBytes = parseInt(minM[1], 10) || 0;
+            const maxM = code.match(/\bpostmaxchars\s*=\s*(?:parseInt\s*\(\s*['"]?)?(\d+)/);
+            if (maxM) {
+                const v = parseInt(maxM[1], 10);
+                if (v > 0) maxBytes = v;
+            } else {
+                const rangeM = code.match(/系统限制[^\d]{0,8}(\d+)\s*到\s*(\d+)/);
+                if (rangeM) {
+                    minBytes = parseInt(rangeM[1], 10) || 0;
+                    const v = parseInt(rangeM[2], 10);
+                    if (v > 0) maxBytes = v;
+                }
+            }
+        };
+        if (ctx && typeof ctx.html === 'string' && ctx.html) {
+            scanCode(ctx.html);
+        } else {
+            const scripts = document.querySelectorAll ? document.querySelectorAll('script') : [];
+            for (let i = 0; i < scripts.length; i++) {
+                const s = scripts[i];
+                if (s.src || (s.getAttribute && s.getAttribute('src'))) continue;
+                scanCode(s.textContent || '');
+            }
+        }
+        return { minBytes, maxBytes, titleMaxChars: 100, titleMaxBytes: 300 };
+    }
+
+    /**
+     * 发帖 / 回复 / 短消息「字数检查」增强组件
+     * - 捕获阶段拦截原生 checklength()，消除阻塞式白底 window.alert()，改用深/浅色轻提示展示完整统计
+     * - 实时统计正文字符数、去空白字数、行数与 PHPWind UTF-8 字节数（兼容 WindCode 与所见即所得 iframe）
+     * - 发帖页 / 短消息标题框旁显示实时字数与超限预警
+     */
+    function createWordCountComponent(options) {
+        const opts = options || {};
+        const notify = typeof opts.onNotice === 'function' ? opts.onNotice : null;
+
+        let globalBound = false;
+        let activeForm = null;
+        let activeTextarea = null;
+        let activeTitleInput = null;
+        let activeTitleBadge = null;
+        let activeTriggers = [];
+        let activeLimits = { minBytes: 0, maxBytes: 50000, titleMaxChars: 100, titleMaxBytes: 300 };
+        let debounceTimer = null;
+        let iframeDelayTimer = null;
+        const boundInputs = new WeakSet();
+        const boundIframeDocs = new WeakSet();
+
+        function isCheckLengthTrigger(node) {
+            if (!node) return null;
+            const el = node.nodeType === 3 ? node.parentNode : node;
+            if (!el || el.nodeType !== 1) return null;
+            const btn = el.closest ? el.closest('a, button, input[type="button"]') : el;
+            if (!btn) return null;
+            if (btn.getAttribute && btn.getAttribute('data-sp-word-check') === '1') return btn;
+            const onclick = (btn.getAttribute && btn.getAttribute('onclick')) || '';
+            const href = (btn.getAttribute && btn.getAttribute('href')) || '';
+            if (/checklength\s*\(/i.test(onclick) || /checklength\s*\(/i.test(href)) return btn;
+            const txt = (btn.tagName === 'INPUT' ? btn.value : btn.textContent) || '';
+            if (btn.tagName === 'A' && btn.closest && btn.closest('#editor-tool') && txt.trim().startsWith('字数')) {
+                return btn;
+            }
+            return null;
+        }
+
+        function findContentTextarea(scope) {
+            const root = scope || document;
+            if (!root || !root.querySelector) return null;
+            return root.querySelector('textarea[name="atc_content"]') || root.querySelector('textarea#textarea');
+        }
+
+        function findFormForTrigger(trigger) {
+            if (trigger && trigger.closest) {
+                const f = trigger.closest('form');
+                if (f && findContentTextarea(f)) return f;
+            }
+            if (activeForm && activeForm.isConnected) return activeForm;
+            const ta = findContentTextarea(document);
+            return ta && ta.closest ? ta.closest('form') : null;
+        }
+
+        function findEditorIframe(form) {
+            const scope = form || document;
+            if (!scope || !scope.querySelector) return null;
+            return scope.querySelector('#htmlarea iframe') ||
+                scope.querySelector('.wysiwyg iframe') ||
+                (document.querySelector ? document.querySelector('#htmlarea iframe') : null);
+        }
+
+        function isWysiwygActive(form) {
+            const tab = document.getElementById ? document.getElementById('wy_htmlmode') : null;
+            if (tab && tab.classList && tab.classList.contains('buttonPressed')) return true;
+            const ta = findContentTextarea(form);
+            const ifr = findEditorIframe(form);
+            return Boolean(ifr && ta && ta.style && ta.style.display === 'none');
+        }
+
+        function readContentText(form) {
+            if (isWysiwygActive(form)) {
+                const ifr = findEditorIframe(form);
+                try {
+                    const iDoc = ifr && (ifr.contentDocument || (ifr.contentWindow && ifr.contentWindow.document));
+                    if (iDoc && iDoc.body) {
+                        const raw = typeof iDoc.body.innerText === 'string' ? iDoc.body.innerText : (iDoc.body.textContent || '');
+                        const cleaned = raw === '\n' ? '' : raw.replace(/\r?\n$/, '');
+                        return { text: cleaned, isWysiwyg: true };
+                    }
+                } catch (_) { /* fallback to textarea */ }
+            }
+            const ta = findContentTextarea(form);
+            return { text: ta ? (ta.value || '') : '', isWysiwyg: false };
+        }
+
+        function computeStats(form, limits) {
+            const lim = limits || activeLimits;
+            const { text, isWysiwyg } = readContentText(form);
+            const chars = countUnicodeChars(text);
+            const nonSpaceChars = countUnicodeChars(text.replace(/\s+/g, ''));
+            const lines = text ? text.split(/\r\n|\r|\n/).length : 0;
+            const bytes = getPhpwindByteLength(text, true);
+            const overMax = lim.maxBytes > 0 && bytes > lim.maxBytes;
+            const underMin = lim.minBytes > 0 && bytes < lim.minBytes;
+            const nearMax = !overMax && lim.maxBytes > 0 && bytes >= Math.floor(lim.maxBytes * 0.85);
+
+            const titleInput = (form && form.querySelector)
+                ? (form.querySelector('input[name="atc_title"]') || form.querySelector('input[name="msg_title"]'))
+                : null;
+            let title = null;
+            if (titleInput) {
+                const rawTitle = (titleInput.value || '').trim();
+                const titleChars = countUnicodeChars(rawTitle);
+                const titleBytes = getPhpwindByteLength(rawTitle, false);
+                const titleOver = (lim.titleMaxChars > 0 && titleChars > lim.titleMaxChars) ||
+                    (lim.titleMaxBytes > 0 && titleBytes > lim.titleMaxBytes);
+                const titleNear = !titleOver && (
+                    (lim.titleMaxChars > 0 && titleChars >= Math.floor(lim.titleMaxChars * 0.85)) ||
+                    (lim.titleMaxBytes > 0 && titleBytes >= Math.floor(lim.titleMaxBytes * 0.85))
+                );
+                title = {
+                    chars: titleChars,
+                    bytes: titleBytes,
+                    maxChars: lim.titleMaxChars,
+                    maxBytes: lim.titleMaxBytes,
+                    over: titleOver,
+                    near: titleNear
+                };
+            }
+
+            return {
+                chars,
+                nonSpaceChars,
+                lines,
+                bytes,
+                minBytes: lim.minBytes,
+                maxBytes: lim.maxBytes,
+                overMax,
+                underMin,
+                nearMax,
+                isWysiwyg,
+                title
+            };
+        }
+
+        function formatCompactNumber(n) {
+            return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+        }
+
+        function updateUI() {
+            if (!activeForm || !activeForm.isConnected) return;
+            const st = computeStats(activeForm, activeLimits);
+            const state = st.overMax || (st.underMin && st.bytes > 0) ? 'error' : (st.nearMax ? 'warn' : '');
+            let label = '字数检查';
+            if (st.chars > 0 || st.bytes > 0) {
+                if (st.overMax) label = `字数超限 · ${st.bytes}/${st.maxBytes}B`;
+                else if (st.underMin) label = `字数不足 · ${st.bytes}/${st.minBytes}B`;
+                else label = st.maxBytes > 0 ? `字数 ${st.chars} · ${st.bytes}/${st.maxBytes}B` : `字数 ${st.chars} · ${st.bytes}B`;
+            }
+            const tip = `正文 ${st.chars} 字（去空白 ${st.nonSpaceChars} 字）/ ${st.bytes} 字节（限制 ${st.minBytes}~${st.maxBytes} 字节），点击查看详情`;
+
+            for (let i = 0; i < activeTriggers.length; i++) {
+                const tr = activeTriggers[i];
+                if (!tr || !tr.isConnected) continue;
+                if (tr.tagName === 'INPUT') tr.value = label;
+                else tr.textContent = label;
+                tr.setAttribute('title', tip);
+                if (state) tr.setAttribute('data-sp-count-state', state);
+                else tr.removeAttribute('data-sp-count-state');
+            }
+
+            if (activeTitleBadge && activeTitleBadge.isConnected && st.title) {
+                const t = st.title;
+                let badgeText = '';
+                if (t.maxChars > 0) {
+                    badgeText = (t.maxBytes > 0 && t.bytes > t.maxBytes)
+                        ? `${t.bytes}/${t.maxBytes}B 超限`
+                        : `${t.chars}/${t.maxChars} 字`;
+                } else if (t.maxBytes > 0) {
+                    badgeText = `${t.bytes}/${t.maxBytes}B`;
+                }
+                activeTitleBadge.textContent = badgeText;
+                activeTitleBadge.setAttribute('title', `标题：${t.chars} 字 / ${t.bytes} 字节${t.maxBytes ? `（上限 ${t.maxChars ? `${t.maxChars} 字 / ` : ''}${t.maxBytes} 字节）` : ''}`);
+                const tState = t.over ? 'error' : (t.near ? 'warn' : '');
+                if (tState) activeTitleBadge.setAttribute('data-sp-count-state', tState);
+                else activeTitleBadge.removeAttribute('data-sp-count-state');
+            }
+        }
+
+        function scheduleUpdate(delayMs) {
+            clearTimeout(debounceTimer);
+            debounceTimer = setTimeout(() => {
+                debounceTimer = null;
+                updateUI();
+            }, typeof delayMs === 'number' ? delayMs : 60);
+        }
+
+        function bindWysiwygIframeListeners() {
+            if (!activeForm || !activeForm.isConnected) return;
+            const ifr = findEditorIframe(activeForm);
+            if (!ifr) return;
+            try {
+                const iDoc = ifr.contentDocument || (ifr.contentWindow && ifr.contentWindow.document);
+                if (!iDoc || boundIframeDocs.has(iDoc) || typeof iDoc.addEventListener !== 'function') return;
+                boundIframeDocs.add(iDoc);
+                const onEdit = () => scheduleUpdate(60);
+                iDoc.addEventListener('input', onEdit);
+                iDoc.addEventListener('keyup', onEdit);
+            } catch (_) { /* cross-origin */ }
+        }
+
+        function showDetailedCheck(trigger) {
+            const form = findFormForTrigger(trigger);
+            if (!form) return;
+            if (form === activeForm) updateUI();
+            const st = computeStats(form, activeLimits);
+            const lines = [];
+            const maxPart = st.maxBytes > 0 ? ` / ${formatCompactNumber(st.maxBytes)} 字节` : ' 字节';
+            let statusNote = '';
+            if (st.overMax) {
+                statusNote = `（超出 ${formatCompactNumber(st.bytes - st.maxBytes)} 字节）`;
+            } else if (st.underMin) {
+                statusNote = `（最少需 ${formatCompactNumber(st.minBytes)} 字节，还差 ${formatCompactNumber(st.minBytes - st.bytes)} 字节）`;
+            } else if (st.maxBytes > 0) {
+                statusNote = `（剩余 ${formatCompactNumber(st.maxBytes - st.bytes)} 字节）`;
+            }
+            lines.push(`正文：${formatCompactNumber(st.chars)} 字（去空白 ${formatCompactNumber(st.nonSpaceChars)} 字${st.lines > 1 ? `，${st.lines} 行` : ''}）· ${formatCompactNumber(st.bytes)}${maxPart}${statusNote}${st.isWysiwyg ? ' [所见即所得]' : ''}`);
+
+            if (st.title && (st.title.chars > 0 || st.title.over)) {
+                const t = st.title;
+                const charPart = t.maxChars > 0 ? `${t.chars} / ${t.maxChars} 字 · ` : `${t.chars} 字 · `;
+                const bytePart = t.maxBytes > 0 ? `${t.bytes} / ${t.maxBytes} 字节` : `${t.bytes} 字节`;
+                lines.push(`标题：${charPart}${bytePart}${t.over ? '（已超出上限）' : ''}`);
+            }
+
+            let level = 'info';
+            let title = '字数检查';
+            if (st.overMax) {
+                level = 'error';
+                title = '正文字数超出限制';
+            } else if (st.underMin) {
+                level = 'error';
+                title = '正文字数不足';
+            } else if (st.title && st.title.over) {
+                level = 'error';
+                title = '标题字数超出限制';
+            } else if (st.bytes > 0) {
+                level = 'success';
+                title = '字数检查正常';
+            }
+
+            const payload = { level, title, message: lines.join('\n') };
+            if (notify && notify(payload) === true) return;
+            if (typeof window.alert === 'function') {
+                try { window.alert(`${title}\n${payload.message}`); } catch (_) { /* ignore */ }
+            }
+        }
+
+        function mountForm(ctx) {
+            const ta = findContentTextarea(document);
+            if (!ta) return;
+            const form = ta.closest ? ta.closest('form') : null;
+            if (!form) return;
+
+            activeForm = form;
+            activeTextarea = ta;
+            activeLimits = parseSitePostLimits(ctx);
+            activeTriggers = [];
+
+            // 1. 收集页面原生「字数检查」入口（#editor-tool 或表单内 onclick/href="checklength(...)"）
+            const candidates = form.querySelectorAll ? Array.from(form.querySelectorAll('a, button, input[type="button"]')) : [];
+            const editorTool = document.getElementById ? document.getElementById('editor-tool') : null;
+            if (editorTool && editorTool.querySelectorAll) {
+                const toolLinks = editorTool.querySelectorAll('a, button');
+                for (let i = 0; i < toolLinks.length; i++) {
+                    if (candidates.indexOf(toolLinks[i]) === -1) candidates.push(toolLinks[i]);
+                }
+            }
+            for (let i = 0; i < candidates.length; i++) {
+                const tr = isCheckLengthTrigger(candidates[i]);
+                if (tr && activeTriggers.indexOf(tr) === -1) {
+                    tr.setAttribute('data-sp-word-check', '1');
+                    activeTriggers.push(tr);
+                }
+            }
+
+            // 2. 若快速回复/短消息表单未自带「字数检查」按钮，则在提交按钮旁补充一枚紧凑实时字数胶囊
+            if (!activeTriggers.length) {
+                const existing = form.querySelector ? form.querySelector('.sp-wc-pill[data-sp-word-check="1"]') : null;
+                if (existing) {
+                    activeTriggers.push(existing);
+                } else {
+                    const submitBtn = form.querySelector &&
+                        (form.querySelector('input[type="submit"][name="Submit"], button[type="submit"][name="Submit"]') ||
+                         form.querySelector('input[type="submit"], button[type="submit"]'));
+                    const hostParent = (submitBtn && submitBtn.parentNode) || ta.parentNode;
+                    if (hostParent && typeof hostParent.insertBefore === 'function') {
+                        const pill = document.createElement('a');
+                        pill.href = 'javascript:;';
+                        pill.setAttribute('role', 'button');
+                        pill.className = 'sp-wc-pill';
+                        pill.setAttribute('data-sp-word-check', '1');
+                        pill.textContent = '字数检查';
+                        if (submitBtn && submitBtn.parentNode === hostParent) {
+                            hostParent.insertBefore(pill, submitBtn.nextSibling);
+                        } else {
+                            hostParent.appendChild(pill);
+                        }
+                        activeTriggers.push(pill);
+                    }
+                }
+            }
+
+            // 3. 在发帖页标题行（[data-sp-title-wrap="1"]）或短消息标题框旁挂载实时标题字数计数
+            activeTitleInput = form.querySelector
+                ? (form.querySelector('input[name="atc_title"]') || form.querySelector('input[name="msg_title"]'))
+                : null;
+            activeTitleBadge = null;
+            if (activeTitleInput && activeTitleInput.parentNode) {
+                const titleParent = activeTitleInput.parentNode;
+                const isPostTitleWrap = titleParent.getAttribute && titleParent.getAttribute('data-sp-title-wrap') === '1';
+                const isMsgTitle = (activeTitleInput.name || activeTitleInput.getAttribute('name')) === 'msg_title';
+                if (isPostTitleWrap || isMsgTitle) {
+                    let badge = titleParent.querySelector ? titleParent.querySelector('.sp-title-wc') : null;
+                    if (!badge) {
+                        badge = document.createElement('span');
+                        badge.className = 'sp-title-wc';
+                        if (typeof titleParent.insertBefore === 'function') {
+                            titleParent.insertBefore(badge, activeTitleInput.nextSibling);
+                        } else {
+                            titleParent.appendChild(badge);
+                        }
+                    }
+                    activeTitleBadge = badge;
+                }
+            }
+
+            // 4. 绑定实时输入事件（防抖 60ms，零卡顿）
+            const bindField = (el) => {
+                if (!el || boundInputs.has(el) || typeof el.addEventListener !== 'function') return;
+                boundInputs.add(el);
+                el.addEventListener('input', () => scheduleUpdate(60));
+                el.addEventListener('change', () => updateUI());
+            };
+            bindField(activeTextarea);
+            bindField(activeTitleInput);
+
+            bindWysiwygIframeListeners();
+            updateUI();
+        }
+
+        function unmount() {
+            clearTimeout(debounceTimer);
+            debounceTimer = null;
+            clearTimeout(iframeDelayTimer);
+            iframeDelayTimer = null;
+            activeForm = null;
+            activeTextarea = null;
+            activeTitleInput = null;
+            activeTitleBadge = null;
+            activeTriggers = [];
+        }
+
+        function bindGlobal() {
+            if (globalBound) return;
+            globalBound = true;
+            // 捕获阶段拦截「字数检查」点击，阻止原生阻塞式 alert()，并同步编辑器按钮/表情插入后的计数
+            document.addEventListener('click', (e) => {
+                if (!e) return;
+                const trigger = isCheckLengthTrigger(e.target);
+                if (trigger) {
+                    e.preventDefault();
+                    if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+                    else if (typeof e.stopPropagation === 'function') e.stopPropagation();
+                    showDetailedCheck(trigger);
+                    return;
+                }
+                if (!activeForm || !activeForm.isConnected) return;
+                const raw = e.target;
+                const el = raw && raw.nodeType === 3 ? raw.parentNode : raw;
+                if (!el || !el.closest) return;
+                if (el.id === 'wy_htmlmode' || el.closest('#wy_htmlmode')) {
+                    clearTimeout(iframeDelayTimer);
+                    iframeDelayTimer = setTimeout(() => {
+                        bindWysiwygIframeListeners();
+                        updateUI();
+                    }, 80);
+                    return;
+                }
+                if (el.closest('#editor-tab, #editor-button, #editor-tool, #editor-side, #smiliebox, #menu_show, #showface')) {
+                    scheduleUpdate(80);
+                }
+            }, true);
+        }
+
+        return {
+            id: 'word-count',
+            routes: '*',
+            bindGlobal,
+            mount: mountForm,
+            afterHydrate(ctx) {
+                if (!activeForm || !activeForm.isConnected) mountForm(ctx);
+                else {
+                    activeLimits = parseSitePostLimits(ctx);
+                    bindWysiwygIframeListeners();
+                    updateUI();
+                }
+            },
+            unmount
         };
     }
 
@@ -4200,7 +5572,7 @@
                     <div class="sp-set-header">
                         <div class="sp-set-title-wrap">
                             <span class="sp-set-title">南+ 深色模式设置</span>
-                            <span class="sp-set-ver">v1.0.0</span>
+                            <span class="sp-set-ver">v1.0.2</span>
                         </div>
                         <button type="button" class="sp-set-close" data-sp-action="close" aria-label="关闭设置">×</button>
                     </div>
@@ -4636,6 +6008,7 @@
         }
     };
 
+    const noticeComp = createTurboNoticeComponent();
     boardAnnComp = createBoardAnnouncementComponent({
         store: appStore,
         onCollapseChange: () => darkTheme.applyCollapseRootState(appStore.getRoute())
@@ -4653,10 +6026,12 @@
         theme: darkTheme,
         components: [
             createProgressBarComponent(),
+            noticeComp,
             boardAnnComp,
             pinnedComp,
             createModeratorColumnsComponent({ store: appStore }),
             createPageEnhancersComponent(),
+            createWordCountComponent({ onNotice: (payload) => noticeComp.onNotice(payload) }),
             createBrokenImagesComponent({ store: appStore }),
             createLateBootHintComponent({ store: appStore }),
             createFabComponent({ store: appStore, actions: appActions }),
