@@ -59,7 +59,7 @@
 | `src/ui/components/page_enhancers.js` | 搜索页、发帖页（标题行与工具栏分行线）、投票卡片（`.tt2` 整行可点与现代进度条/百分比）、友链胶囊等页面结构增强组件 |
 | `src/ui/components/word_count.js` | 发帖/回复/短消息实时字数统计与「字数检查」增强组件（拦截原生 `alert()` 改用轻提示卡，精准统计 PHPWind CRLF+转义后 UTF-8 字节数，兼容 WindCode 与所见即所得 iframe，并在标题栏旁实时预警） |
 | `src/ui/components/broken_images.js` | 失效图片重试卡片与破损头像 SVG 兜底组件（自动跳过凛+ `data-rinsp-defer-src` 延迟占位图） |
-| `src/ui/components/rinsp_compat.js` | 「凛+」共存运行期协调组件（同步 `data-sp-rinsp="1"`、恢复 `html[style]`、协调标题字数与置顶折叠避让，并在双暗黑同时开启时给出一次性轻提示） |
+| `src/ui/components/rinsp_compat.js` | 「凛+」共存运行期协调组件（同步 `data-sp-rinsp="1"`、恢复 `html[style]`、协调标题字数避让，并在双暗黑同时开启时给出一次性轻提示） |
 | `src/ui/components/late_boot_hint.js` | 冷启动 / 刷新注入偏晚自检提示组件（仅 `navigate`/`reload` 连续 3 次偏晚时弹出 `UserScripts API Dynamic` 图示指引，切到真 `document-start` 后自动清零） |
 | `src/ui/components/fab.js` | 右下角悬浮按钮组件（声明 `getPersistentNodes` 切页保活） |
 | `src/ui/components/settings_modal.js` | 可视化设置面板组件（切页前 `unmount` 自动关闭） |
@@ -191,6 +191,6 @@
 6. **Suite 6 — 失效图片与破损头像兜底**。
 7. **Suite 7 — Turbo 内核零 UI 依赖隔离验证、`customSwap` 按路由接管与 `UiManager` 组件生命周期**：脱离 `src/ui/` 与 `src/app/` 独立运行 `CORE_MODULES + TURBO_MODULES`，接入第三方自定义 UI 适配器并验证钩子顺序、样式/常驻节点保活、`customSwap` 混合接管及路由级组件挂载/卸载；另含站点样式不变时的同步跳过、`[SP perf]` 埋点输出，以及流式渐进上屏（预览后补全不重复推历史、成批到达跳过预览、流式预热 body 脚本、`u.php` 预览而 `profile.php` 不预览）。
 8. **Suite 8 — 注入偏晚自检提示与 `@early-start` 存储兜底**：校验 `back_forward` 不误计、连续 3 次 `navigate`/`reload` 偏晚后弹窗、真 `document-start`（`body=null` 且 `sheets=0`）自动清零、图示懒加载与「不再提示」持久化，以及 `GM_getValue` 返回 thenable 时自动回退 `localStorage`。
-9. **Suite 9 — 「凛+」共存与双模式 Turbo 兼容验证**：校验 `data-sp-rinsp="1"` 探测、MPA 模式下 Speculation Rules `prefetch` 预取（跳过 `message.php`）、跨页链接原生放行、凛+ `<style>` 保护与 CSSOM 跳过、`window.load` 恢复 `html[style]`、双暗黑一次性提示、设置面板兼容状态，以及购买/免刷新回复/`Ctrl+Enter`/延迟加载图/标题字数/公告折叠全量避让与 MPA 投票跳中转页。
+9. **Suite 9 — 「凛+」共存与双模式 Turbo 兼容验证**：校验 `data-sp-rinsp="1"` 探测、MPA 模式下 Speculation Rules `prefetch` 预取（跳过 `message.php`）、跨页链接原生放行、凛+ `<style>` 保护与 CSSOM 跳过、`window.load` 恢复 `html[style]`、双暗黑一次性提示、设置面板兼容状态，以及购买/免刷新回复/`Ctrl+Enter`/延迟加载图/标题字数避让、置顶折叠条统一接管与 MPA 投票跳中转页。
 
 **新增功能或修复 Bug 时，请务必在 `test/run.js` 中补充对应回归用例。**

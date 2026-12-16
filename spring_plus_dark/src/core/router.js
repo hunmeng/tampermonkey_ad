@@ -7,7 +7,7 @@ function getCurrentUrl() {
 }
 
 function getFidFromUrl(urlStr) {
-    if (!urlStr || !/thread\.php/i.test(urlStr)) return null;
+    if (!urlStr || !/thread(?:_new)?\.php/i.test(urlStr)) return null;
     const m = urlStr.match(/[?&-]fid[-=](\d+)/i);
     return m ? m[1] : null;
 }
@@ -20,6 +20,7 @@ function getLayoutTypeFromUrl(urlStr) {
 function getPagePathTypeFromUrl(urlStr) {
     if (!urlStr) return '';
     if (/\/search\.php(?:[?#]|$)/i.test(urlStr)) return 'search';
+    if (/\/thread_new\.php(?:[?#]|$)/i.test(urlStr)) return 'thread_new';
     if (/^https?:\/\/[^/]+\/(?:$|index\.php(?:[?#]|$))/i.test(urlStr) || /^\/(?:$|index\.php(?:[?#]|$))/i.test(urlStr)) return 'index';
     return '';
 }
@@ -27,8 +28,10 @@ function getPagePathTypeFromUrl(urlStr) {
 function getRouteNameFromUrl(urlStr) {
     if (!urlStr) return 'other';
     if (/^https?:\/\/[^/]+\/(?:$|index\.php(?:[?#]|$))/i.test(urlStr) || /^\/(?:$|index\.php(?:[?#]|$))/i.test(urlStr)) return 'index';
-    const m = urlStr.match(/\/(thread|read|post|search|u|profile|message|notice|plugin|hack)\.php(?:[?#]|$)/i);
-    return m ? m[1].toLowerCase() : 'other';
+    const m = urlStr.match(/\/(thread_new|thread|read|post|search|u|profile|message|notice|plugin|hack)\.php(?:[?#]|$)/i);
+    if (!m) return 'other';
+    const name = m[1].toLowerCase();
+    return name === 'thread_new' ? 'thread' : name;
 }
 
 function parseRoute(urlStr) {

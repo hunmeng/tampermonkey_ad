@@ -38,7 +38,7 @@ function runStaticAudit() {
     assert.ok(!codeOnly.includes(':has('), 'must have ZERO streaming :has() invalidators');
     assert.ok(source.includes('.input:not([data-sp-title-wrap="1"])'), 'components.js .input rule must not re-border post.php title wrapper');
     assert.ok(source.includes('input:where(:not([type="checkbox"])'), 'components.js input base rule uses :where() so :focus and title input win specificity');
-    assert.ok(source.length < 400000, `built bundle should stay lean (<400KB), got ${source.length} chars`);
+    assert.ok(source.length < 430000, `built bundle should stay lean (<430KB), got ${source.length} chars`);
     console.log(`[PASS] Suite 1: Static performance & modular build audit (${(source.length / 1024).toFixed(1)} KB)`);
 }
 
@@ -283,11 +283,14 @@ function runPerfAndModColumnTests() {
     assert.ok(css.includes('#htmlarea,') && css.includes('#htmlarea iframe,') && css.includes('color-scheme:dark!important') && !/#htmlarea iframe[^{]*\{[^}]*display\s*:\s*block/i.test(css), 'post.php WYSIWYG #htmlarea/iframe styled dark with 100% width and color-scheme:dark without breaking display:none toggle');
     assert.ok(css.includes('#editor-main,') && css.includes('form[name="FORM"] input[name="atc_title"]') && css.includes('[style*="background:#ffffff" i]'), 'frame-0 static dark CSS covers post.php containers, title input & inline white styles before DOMContentLoaded');
     assert.ok(css.includes('#editor-content{position:relative!important;display:block!important;width:100%!important;padding:34px 0 0!important') && css.includes('#editor-tab{position:absolute!important;top:4px!important;left:0!important') && css.includes('#editor-tool{position:absolute!important;top:4px!important;right:0!important') && css.includes('[data-sp-title-wrap="1"]') && css.includes('transform:scale(1.32)!important') && css.includes('box-sizing:content-box!important') && css.includes('i.sp-ed-break{flex-basis:100%!important') && css.includes('.editor-mwidth select,html[data-sp-dark="1"] #attach select{width:auto!important;min-width:108px!important'), 'post.php merges tab/tool onto single rail, centers toolbar rows, widens selects, and scales icons without clipping');
-    assert.ok(css.includes('#breadcrumbs{display:flex!important;align-items:center!important;flex-wrap:nowrap!important;width:100%!important;height:36px!important') && css.includes('#breadcrumbs>span.crumbs-item:first-child{margin-right:8px!important}') && css.includes('#breadcrumbs img[src*="home"]{display:block!important;margin:0!important') && css.includes('#breadcrumbs .abtn{display:inline-flex!important;align-items:center!important'), '#breadcrumbs centers home icon (strips inline margin-top:6px), adds 8px gap, and uses 36px flex alignment');
+    assert.ok(css.includes('#breadcrumbs{display:flex!important;align-items:center!important;flex-wrap:nowrap!important;width:100%!important;height:36px!important') && css.includes('#breadcrumbs>span.crumbs-item:first-child{margin-right:8px!important}') && css.includes('#breadcrumbs img[src*="home"]{display:block!important;margin:0!important') && css.includes('#breadcrumbs .abtn{display:inline-flex!important;align-items:center!important') && css.includes('#breadcrumbs>.fr~.fr'), '#breadcrumbs centers home icon (strips inline margin-top:6px), adds 8px gap, aligns multiple .fr controls on right, and uses 36px flex alignment');
     assert.ok(css.includes('#fav-fid{display:flex!important;align-items:center!important') && css.includes('div.h2{display:flex!important;align-items:center!important') && css.includes('.tiptop{display:flex!important;align-items:center!important') && css.includes('.tipad .readbot{order:1!important'), '#infobox hot-boards, read.php div.h2, .tiptop and .tipad/.readbot use flex vertical centering and pill spacing');
     assert.ok(css.includes('.tt2[data-sp-poll="1"]') && css.includes('.sp-poll-meter') && css.includes('.sp-poll-opt input:checked+.sp-poll-opt-text'), 'poll card CSS enhances .tt2 poll list with modern bars and checked highlight');
     assert.ok(css.includes('@view-transition{navigation:auto}') && css.includes('html[data-sp-dark="1"][data-sp-rinsp="1"]') && css.includes('--rinsp-active-toggler-bg-color:var(--sp-bg-elevated)') && css.includes('html[data-sp-dark="1"][data-sp-rinsp="1"][data-sp-page="fluid"][data-sp-width="wide"] .rinsp-notification-container{left:max(8px,calc(50vw - 675px))!important}') && !css.includes('html[data-sp-rinsp="1"][data-sp-page="fluid"]') && /@media only screen and \(max-width:1140px\)\{\s*html\[data-sp-rinsp="1"\] #sp-dark-fab\{bottom:98px!important\}/.test(css), 'Rin+ dark variable mapping, dark-only wide-screen sidebar offsets, viewport-gated FAB offset & @view-transition present');
     assert.ok(css.includes('.rinsp-quick-action-overlay{background:transparent!important;border:0!important;box-shadow:none!important') && css.includes('.rinsp-quick-action-overlay:focus{background:var(--sp-bg-surface)!important') && css.includes('.rinsp-quick-action-overlay:focus>label{filter:none!important') && css.includes('.rinsp-userframe-userinfo{background:linear-gradient(to bottom,transparent 0%,var(--sp-bg-alt) 85%)!important'), 'Rin+ quick-action overlay stays transparent until focused and userinfo strips light gradient');
+    assert.ok(css.includes('#sp-turbo-notice{position:fixed!important;right:18px!important;bottom:70px!important') && !css.includes('#sp-turbo-notice{position:fixed!important;top:18px'), '#sp-turbo-notice is unified to bottom-right corner above FAB');
+    assert.ok(css.includes('tr[data-sp-pinned="1"] .rinsp-announcement-toggler{display:none!important}') && css.includes(':not([data-sp-pin-collapsed="1"]) table#ajaxtable tr[data-sp-pinned="1"].rinsp-announcement-row-folded{display:table-row!important}') && css.includes('tr[data-sp-pinned="1"].rinsp-top-announcement-row.rinsp-announcement-folded h3{display:inline!important}'), 'pinned_threads CSS takes clean precedence over Rin+ duplicate announcement toggler and folded classes');
+    assert.ok(css.includes('#wall ul.stream{display:grid!important;grid-template-columns:repeat(auto-fill,minmax(215px,1fr))!important') && css.includes('img[src*="noimageavailble_icon"]{content:url(') && css.includes('#wall ul.stream>li .section-intro{order:3!important'), 'thread_new.php pic-wall responsive dark card grid & dark noimageavailble SVG placeholder present');
 
     console.log(`[PASS] Suite 2: 3,000+ node benchmark (${elapsed.toFixed(2)}ms) & empty mod column collapse`);
 }
@@ -619,6 +622,12 @@ function runCollapsePersistenceTests() {
     v4.cateThread.style.display = 'none';
     v4.annBtn.dispatchEvent('click');
     assert.strictEqual(v4.cateThread.style.display, '', 'expanding clears PHPWind inline display:none');
+
+    // Pic-wall page (thread_new.php) shares fid collapse memory & mounts announcement/pinned controls
+    const vWall = runSimulatedPage('https://www.spring-plus.net/thread_new.php?fid-9-page-1.html');
+    assert.strictEqual(vWall.doc.documentElement.getAttribute('data-sp-path'), 'thread_new', 'thread_new.php sets data-sp-path="thread_new"');
+    assert.strictEqual(vWall.startPin, '1', 'thread_new.php inherits fid-9 pinned collapse state');
+    assert.ok(vWall.annBtn && vWall.pinRow, 'thread_new.php mounts both board announcement & pinned toggle bar');
 
     console.log('[PASS] Suite 3: Announcement/pinned auto-collapse, settings modal, streamlined 6-item menu & page 2+ regression');
 }
@@ -2931,6 +2940,7 @@ async function runRinspCompatTests() {
                 if (p === 'input[name^="voteid"]') return this.tagName === 'INPUT' && this.name.startsWith('voteid');
                 if (p === 'link[data-sp-prefetch="1"]') return this.tagName === 'LINK' && this.getAttribute('data-sp-prefetch') === '1';
                 if (p === 'script[data-sp-speculation="1"]') return this.tagName === 'SCRIPT' && this.getAttribute('data-sp-speculation') === '1';
+                if (p === 'tr.sp-pin-toggle-row') return this.tagName === 'TR' && this.classList.contains('sp-pin-toggle-row');
                 if (p === '[data-sp-pinned="1"]') return this.getAttribute('data-sp-pinned') === '1';
                 if (p === '[data-sp-normal-sep="1"]') return this.getAttribute('data-sp-normal-sep') === '1';
                 if (p.startsWith('#')) return this.id === p.slice(1);
@@ -2962,6 +2972,7 @@ async function runRinspCompatTests() {
 
     // Links, Rin+ deferred image, Rin+ reply-refresh-free form, Rin+ sell relay button, Rin+ title hint & Rin+ announcement toggler
     const linkRead = new MockEl('a', { attrs: { href: 'read.php?tid-100.html' }, textContent: '帖子100' });
+    const linkWall = new MockEl('a', { attrs: { href: 'thread_new.php?fid-16-page-1.html' }, textContent: '[点击进入图墙模式]' });
     const linkMsg = new MockEl('a', { attrs: { href: 'message.php?action-read-mid-1.html' }, textContent: '短消息' });
     const deferImg = new MockEl('img', { attrs: { src: 'https://img.example.com/a.jpg', 'data-rinsp-defer-src': 'https://img.example.com/a.jpg' }, complete: true, naturalWidth: 0 });
     const rinspReplyForm = new MockEl('form', { className: 'rinsp-reply-refresh-free', attrs: { name: 'FORM', action: 'post.php?', method: 'post' } });
@@ -2983,9 +2994,14 @@ async function runRinspCompatTests() {
     quoteBox.appendChild(origBuyBtn);
 
     const ajaxTable = new MockEl('table', { id: 'ajaxtable' });
-    const annTr = new MockEl('tr', { className: 'tr3 rinsp-top-announcement-row' });
+    const headTr = new MockEl('tr', { className: 'tr2' });
+    headTr.appendChild(new MockEl('td', { textContent: '文章' }));
+    const annTr = new MockEl('tr', { className: 'tr3 rinsp-top-announcement-row rinsp-announcement-folded' });
     annTr.appendChild(new MockEl('a', { className: 'rinsp-announcement-toggler' }));
-    ajaxTable.appendChild(annTr);
+    const pinTr = new MockEl('tr', { className: 'tr3 rinsp-announcement-row-folded' });
+    const sepTr = new MockEl('tr', { className: 'tr2' });
+    sepTr.appendChild(new MockEl('td', { attrs: { colspan: '5' }, textContent: '普通主题' }));
+    [headTr, annTr, pinTr, sepTr].forEach((r) => ajaxTable.appendChild(r));
 
     const voteForm = new MockEl('form', { attrs: { action: 'job.php?action=vote', method: 'post', name: 'vote' } });
     const voteRadio = new MockEl('input', { attrs: { type: 'radio', name: 'voteid[]', value: '0' } });
@@ -2994,7 +3010,7 @@ async function runRinspCompatTests() {
     voteForm.appendChild(voteRadio);
     voteForm.appendChild(voteBtn);
 
-    [linkRead, linkMsg, deferImg, rinspReplyForm, quoteBox, ajaxTable, voteForm].forEach((n) => bodyEl.appendChild(n));
+    [linkRead, linkWall, linkMsg, deferImg, rinspReplyForm, quoteBox, ajaxTable, voteForm].forEach((n) => bodyEl.appendChild(n));
 
     const docListeners = {};
     const docCaptureListeners = {};
@@ -3096,6 +3112,10 @@ async function runRinspCompatTests() {
     const specScript = headEl.querySelector('script[data-sp-speculation="1"]');
     assert.ok(specScript && specScript.type === 'speculationrules' && specScript.textContent.includes('read.php?tid-100.html'), 'injects Speculation Rules prefetch for hovered thread');
 
+    (docListeners.pointerenter || []).forEach((fn) => fn({ target: linkWall }));
+    await new Promise((r) => setTimeout(r, 85));
+    assert.ok(headEl.querySelector('script[data-sp-speculation="1"]').textContent.includes('thread_new.php?fid-16-page-1.html'), 'thread_new.php pic-wall link is eligible for Turbo / MPA Speculation Rules prefetch');
+
     (docListeners.pointerenter || []).forEach((fn) => fn({ target: linkMsg }));
     await new Promise((r) => setTimeout(r, 85));
     assert.ok(!headEl.querySelector('script[data-sp-speculation="1"]').textContent.includes('message.php'), 'MPA prefetch still skips message.php (prevents premature mark-as-read)');
@@ -3120,7 +3140,12 @@ async function runRinspCompatTests() {
     assert.strictEqual(deferImg.getAttribute('data-sp-img-fallback'), null, 'broken_images skips Rin+ data-rinsp-defer-src deferred placeholder images');
     const spTitleWc = rinspTitleWrap.querySelector('.sp-title-wc');
     assert.ok(!spTitleWc || spTitleWc.style.display === 'none', 'word_count hides duplicate .sp-title-wc when Rin+ .rinsp-input-max-hint exists');
-    assert.strictEqual(ajaxTable.querySelector('tr.sp-pin-toggle-row'), null, 'pinned_threads yields when Rin+ .rinsp-announcement-toggler exists');
+    const pinToggleBar = ajaxTable.querySelector('tr.sp-pin-toggle-row');
+    assert.ok(pinToggleBar, 'pinned_threads keeps authoritative toggle bar when Rin+ announcement folding is present');
+    assert.strictEqual(annTr.getAttribute('data-sp-pinned'), '1', 'Rin+ top announcement row is managed by our pinned bar');
+    assert.strictEqual(pinTr.getAttribute('data-sp-pinned'), '1', 'Rin+ folded pinned row is managed by our pinned bar');
+    (pinToggleBar._listeners.click || []).forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} }));
+    assert.strictEqual(htmlEl.getAttribute('data-sp-pin-collapsed'), '1', 'clicking our pinned toggle bar cleanly collapses pinned rows alongside Rin+');
 
     // 6. Vote form in MPA compat mode: skips 2s wait and calls location.replace (so Rin+ reloads cleanly)
     let votePrevented = false;

@@ -119,7 +119,6 @@ const rinspCompatComp = createRinspCompatComponent({
     theme: darkTheme,
     onNotice: (payload) => noticeComp.onNotice(payload),
     onDetected: () => {
-        if (pinnedComp && typeof pinnedComp.recheck === 'function') pinnedComp.recheck();
         if (wordCountComp && typeof wordCountComp.recheck === 'function') wordCountComp.recheck();
     }
 });

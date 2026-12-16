@@ -1,7 +1,7 @@
 /**
  * 「凛+」共存检测与运行期协调组件
  * - 覆盖凛+异步初始化（interactive/complete 之后）的时间差，同步 data-sp-rinsp、恢复 html 锁色
- * - 协调标题字数徽章与置顶公告折叠避让，并在双暗黑同时开启时给出一次性轻提示
+ * - 协调标题字数徽章避让，并在双暗黑同时开启时给出一次性轻提示
  */
 function createRinspCompatComponent(options) {
     const opts = options || {};

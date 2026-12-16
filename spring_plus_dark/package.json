@@ -1,6 +1,6 @@
 {
   "name": "spring-plus-dark-userscript",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "description": "Modular source and zero-dependency builder for spring_plus_dark.js UserScript",
   "scripts": {

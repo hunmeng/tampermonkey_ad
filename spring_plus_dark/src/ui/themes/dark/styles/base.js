@@ -92,6 +92,12 @@ ${D} #breadcrumbs .crumbs-item strong{display:block!important;overflow:hidden!im
 ${D} #breadcrumbs .crumbs-item.current>a{display:inline-flex!important;align-items:center!important;flex-shrink:0!important}
 ${D} #breadcrumbs img:not([src*="home"]):not([src*="menu-down"]){display:block!important;margin:0 0 0 6px!important;flex-shrink:0!important}
 ${D} #breadcrumbs>.fr,${D} #breadcrumbs>form{float:none!important;display:inline-flex!important;align-items:center!important;gap:6px!important;margin:0 0 0 auto!important;padding:0!important;height:auto!important;flex-shrink:0!important}
+${D} #breadcrumbs>.fr~.fr,${D} #breadcrumbs>.fr~form,${D} #breadcrumbs>form~.fr{margin-left:10px!important}
+${D} #breadcrumbs>.fr>a[href^="thread"],${D} #breadcrumbs>.fr>a[href^="./thread"]{display:inline-flex!important;align-items:center!important;height:24px!important;padding:0 9px!important;border-radius:6px!important;background:var(--sp-bg-elevated)!important;border:1px solid var(--sp-border-strong)!important;color:var(--sp-s3)!important;font-size:12px!important;font-weight:500!important;line-height:1!important;text-decoration:none!important;white-space:nowrap!important;box-sizing:border-box!important}
+${D} #breadcrumbs>.fr>a[href^="thread"]:hover,${D} #breadcrumbs>.fr>a[href^="./thread"]:hover{background:var(--sp-bg-hover)!important;border-color:var(--sp-accent)!important;color:var(--sp-accent)!important}
+${D} #breadcrumbs>.fr label{display:inline-flex!important;align-items:center!important;gap:5px!important;height:24px!important;margin:0!important;padding:0 2px!important;color:var(--sp-text-secondary)!important;font-size:12px!important;line-height:1!important;white-space:nowrap!important;cursor:pointer!important}
+${D} #breadcrumbs>.fr label input[type="checkbox"]{margin:0!important;vertical-align:middle!important}
+${D} #breadcrumbs>.fr label span{margin-right:0!important;vertical-align:middle!important}
 ${D} #breadcrumbs .fr form{display:inline-flex!important;align-items:center!important;gap:6px!important;margin:0!important;padding:0!important}
 ${D} #breadcrumbs .abtn{display:inline-flex!important;align-items:center!important;justify-content:center!important;gap:4px!important;height:24px!important;line-height:1!important;padding:0 10px!important;margin:0!important;font-size:12px!important;font-weight:500!important;white-space:nowrap!important;box-sizing:border-box!important}
 ${D} #breadcrumbs .abtn img{display:block!important;margin:0!important;flex-shrink:0!important}

@@ -1,4 +1,4 @@
-const TURBO_ALLOWED_RE = /^\/($|(index|thread|read|post|u|notice|search|profile|message|plugin|hack|faq|sort|cate|member)\.php)/i;
+const TURBO_ALLOWED_RE = /^\/($|(index|thread|thread_new|read|post|u|notice|search|profile|message|plugin|hack|faq|sort|cate|member)\.php)/i;
 const TURBO_JOB_ALLOWED_RE = /(action[-=](previous|tofloor|topost)|goto[-=](previous|next|lastpost))/i;
 const TURBO_GLOBAL_BLOCKED_RE = /((action|actions|job|do|step)[-=](quit|logout|login|sign|clear|del|delete|erase|delfriend|addfriend)|\/simple\/|download\.php|attachment\/|rss\.php)/i;
 const TURBO_PLUGIN_BLOCKED_RE = /((action|actions|job|do|step)[-=](apply|gain|get|buy|pay|sell|post|reply|job))/i;
@@ -304,7 +304,7 @@ function extractPostResponseInfo(html, baseUrl) {
 
     let fallbackLinkUrlObj = null;
     if (!redirUrlObj && html) {
-        const linkRe = /<a\b[^>]*href\s*=\s*["']([^"']*(?:read|thread)\.php[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
+        const linkRe = /<a\b[^>]*href\s*=\s*["']([^"']*(?:read|thread|thread_new)\.php[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
         let lm;
         while ((lm = linkRe.exec(html))) {
             const rawHref = lm[1].replace(/&amp;/gi, '&');

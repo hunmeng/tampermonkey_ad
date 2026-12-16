@@ -54,6 +54,15 @@ function createBrokenImagesComponent(options) {
             return;
         }
 
+        if (img.closest && img.closest('#wall .section-text')) {
+            img.setAttribute('data-sp-broken-src', rawSrc);
+            img.setAttribute('data-sp-img-fallback', 'wall-cover');
+            img.setAttribute('alt', '');
+            img.setAttribute('title', '封面加载失败');
+            img.src = ICON_SVGS.wall_no_cover;
+            return;
+        }
+
         const isContentImg =
             Boolean(img.closest && img.closest('.tpc_content, .f14, #cate_thread, .gonggao, blockquote, .blockquote, [id^="att_"]')) ||
             img.hasAttribute('data-original-src');

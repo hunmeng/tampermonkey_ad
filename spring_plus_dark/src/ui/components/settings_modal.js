@@ -42,7 +42,7 @@ function createSettingsModalComponent(options) {
                 <div class="sp-set-header">
                     <div class="sp-set-title-wrap">
                         <span class="sp-set-title">南+ 深色模式设置</span>
-                        <span class="sp-set-ver">v1.0.2</span>
+                        <span class="sp-set-ver">v1.0.3</span>
                     </div>
                     <button type="button" class="sp-set-close" data-sp-action="close" aria-label="关闭设置">×</button>
                 </div>

@@ -28,19 +28,25 @@ ${RU} .rinsp-notification-container{left:8px!important}
 ${RU} .rinsp-tpcontrol-container,${RU} .rinsp-bmcontrol-container,${RU} .rinsp-excontrol-container{left:auto!important;right:8px!important}
 }
 
-/* 仅当视口收窄导致凛+返回顶部贴近右下角时，上移本脚本悬浮球避让；大屏保持原位 bottom:24px */
+/* 仅当视口收窄导致凛+返回顶部贴近右下角时，上移本脚本悬浮球与右下角提示卡避让；大屏保持原位 */
 @media only screen and (max-width:1140px){
 ${R} #${FAB_ID}{bottom:98px!important}
-${R} #${LATE_HINT_ID}{bottom:144px!important}
+${R} #${LATE_HINT_ID},${R} #${NOTICE_ID}{bottom:144px!important}
 }
 @media only screen and (max-width:1460px){
 ${RW} #${FAB_ID}{bottom:98px!important}
-${RW} #${LATE_HINT_ID}{bottom:144px!important}
+${RW} #${LATE_HINT_ID},${RW} #${NOTICE_ID}{bottom:144px!important}
 }
 @media only screen and (max-width:1660px){
 ${RU} #${FAB_ID}{bottom:98px!important}
-${RU} #${LATE_HINT_ID}{bottom:144px!important}
+${RU} #${LATE_HINT_ID},${RU} #${NOTICE_ID}{bottom:144px!important}
 }
+
+/* 置顶与版块公告帖统一由本脚本折叠条接管：隐藏凛+重复箭头并覆盖其隐藏类，深浅色均零冲突 */
+${R} table#ajaxtable tr[data-sp-pinned="1"] .rinsp-announcement-toggler{display:none!important}
+${R}:not([data-sp-pin-collapsed="1"]) table#ajaxtable tr[data-sp-pinned="1"].rinsp-announcement-row-folded{display:table-row!important}
+${R}:not([data-sp-pin-collapsed="1"]) table#ajaxtable tr[data-sp-pinned="1"].rinsp-top-announcement-row.rinsp-announcement-folded h3{display:inline!important}
+${R} table#ajaxtable tr[data-sp-pinned="1"].rinsp-top-announcement-row.rinsp-announcement-folded{background-image:none!important}
 
 /* 映射凛+ CSS 变量到本脚本当前护眼暗黑预设 */
 ${DR}{
@@ -109,11 +115,20 @@ ${DR} .rinsp-pinuser-item:hover .rinsp-pinuser-item-face>div{background-color:va
 ${DR} .rinsp-userframe-userinfo{background:linear-gradient(to bottom,transparent 0%,var(--sp-bg-alt) 85%)!important;color:var(--sp-text-primary)!important}
 ${DR} .rinsp-userframe-udata-online>dd,${DR} .rinsp-userframe-udata-login{color:var(--sp-text-secondary)!important}
 ${DR} th.r_two>.user-pic.rinsp-userpic-sticky{background-color:var(--sp-bg-alt)!important}
-${DR} .rinsp-top-announcement-row.rinsp-announcement-folded{background:var(--sp-bg-subheader)!important}
+${DR} .rinsp-top-announcement-row.rinsp-announcement-folded:not([data-sp-pinned="1"]){background:var(--sp-bg-subheader)!important}
 ${DR} .rinsp-batchsel-form-item-unchecked{background:var(--sp-bg-subheader)!important}
 ${DR} .rinsp-batchsel-form-item-checked{background:linear-gradient(to right,rgba(111,221,139,.14) 0%,transparent 50%)!important}
 ${DR} .rinsp-batchping-form-item-unscore{background:linear-gradient(to right,rgba(255,123,114,.14) 0%,transparent 50%)!important}
 ${DR} .rinsp-thread-filter-like:not(.rinsp-thread-filter-dislike){background:linear-gradient(to right,var(--sp-s3) 2px,rgba(111,221,139,.07) 3px,transparent 45%)!important}
+${DR} .rinsp-thread-filter-menu-button:after{filter:brightness(2)}
+${DR} #wall ul.stream>li .section-title>.rinsp-thread-filter-menu-button{float:none!important;flex:0 0 auto!important;margin:2px 0 0!important}
+${DR} #wall ul.stream>li.rinsp-thread-filter-like:not(.rinsp-thread-filter-dislike){background:var(--sp-bg-surface)!important;border-color:var(--sp-s3)!important;box-shadow:0 0 0 1px rgba(111,221,139,.35)!important}
+${DR} #wall ul.stream>li.rinsp-thread-filter-like:not(.rinsp-thread-filter-dislike) .section-intro{background:rgba(111,221,139,.14)!important;border-top-color:rgba(111,221,139,.35)!important}
+${DR} body:not(.rinsp-dislike-thread-peek-mode):not(.rinsp-highlight-unscored-thread-mode) #wall ul.stream>li.rinsp-thread-filter-masked-bysharetype,${DR} body:not(.rinsp-dislike-thread-peek-mode):not(.rinsp-highlight-unscored-thread-mode) #wall ul.stream>li.rinsp-thread-filter-dislike:not(.rinsp-thread-filter-bypass){display:flex!important;align-items:center!important;justify-content:center!important;min-height:110px!important;background:var(--sp-bg-subheader)!important;border-style:dashed!important;box-shadow:none!important}
+${DR} body:not(.rinsp-dislike-thread-peek-mode):not(.rinsp-highlight-unscored-thread-mode) #wall ul.stream>li.rinsp-thread-filter-masked-bysharetype:before,${DR} body:not(.rinsp-dislike-thread-peek-mode):not(.rinsp-highlight-unscored-thread-mode) #wall ul.stream>li.rinsp-thread-filter-dislike:not(.rinsp-thread-filter-bypass):before{width:auto!important;padding:10px 14px!important;font-size:12px!important}
+${DR} #wall .section-intro .rinsp-thread-filter-hideop-button{background:var(--sp-bg-elevated)!important;padding:0 8px!important;display:inline-flex!important;align-items:center!important;border-right:1px solid var(--sp-border-strong)!important}
+${DR} #wall ul.stream>li.rinsp-thread-visited-update .section-text>span+span{color:var(--rinsp-visited-update-color)!important;font-weight:600!important}
+${DR} .rinsp-visited-thread-view-mode #wall ul.stream>li.rinsp-thread-visited .section-title>a:not(:hover){color:var(--rinsp-visited-link-color)!important}
 ${DR} .rinsp-thread-filter-pinned .tr1 .r_two,${DR} .rinsp-thread-filter-pinned th.r_two>.rinsp-userpic-sticky{background-color:var(--sp-bg-header)!important}
 ${DR} .rinsp-filter-ignored .r_one{background:transparent!important}
 ${DR} .rinsp-visited-thread-view-mode .rinsp-thread-visited:not(:hover){opacity:.72}
